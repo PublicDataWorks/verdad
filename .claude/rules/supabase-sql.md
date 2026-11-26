@@ -7,8 +7,7 @@ paths:
 
 ## Two directories, only one is a migration history
 
-- `supabase/migrations/` - dated/numbered files (`20241029135348_remote_schema.sql` is the baseline dump;
-  the `20260129_*` ones optimize `get_snippets`, `get_filtering_options`, `get_trending_topics` and indexes).
+- `supabase/migrations/` - dated/numbered files (`20260915000000_baseline_public_schema.sql` is the baseline).
   This is what `supabase db push` would apply.
 - `supabase/database/sql/` - ~50 loose function/trigger/index scripts. **Not migrations**: they have no
   ordering, are applied by hand, and nothing records which ones ran. Do not assume the database matches a

@@ -5,12 +5,6 @@ paths:
 
 # Processing pipeline (stages 1-5)
 
-## Shape of a stage package
-
-`flows.py` holds the Prefect flow (decorated with `optional_flow` from `src/utils.py`), `tasks.py` the steps,
-`executors.py` the LLM call. Stage 2 has no executor (pydub clipping only); stage 4 uses `executor.py` plus
-`agents.py`. `models.py`, `constants.py` and helpers such as `stage_3/web_tools.py` are stage-local.
-
 Flows build their own clients (`boto3`, `genai.Client`, `OpenAI`, `SupabaseClient`) from `os.getenv` inside the
 function body, then pass them down into tasks. Nothing is constructed at import time, so a missing env var
 surfaces as an error once the flow runs.
@@ -56,8 +50,6 @@ connection) into "no work" so the loop sleeps and retries instead of failing the
 
 ## Testing this code
 
-- `ENABLE_PREFECT_DECORATOR` is read at import time by `optional_flow`/`optional_task`. Set it before
-  importing anything from `src/`; `tests/conftest.py` and `scripts/run_stage.py` already do.
 - Patch names where they are bound, i.e. module-level in the stage you are exercising:
   `processing_pipeline.stage_1.flows.SupabaseClient`, `...flows.genai`, `...flows.OpenAI`,
   `processing_pipeline.stage_3.tasks.postprocess_snippet`,

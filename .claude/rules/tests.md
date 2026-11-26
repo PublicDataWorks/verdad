@@ -30,20 +30,11 @@ SessionStart hook install it). If stage 2 tests fail with a pydub/ffmpeg error, 
 
 ## Running
 
-```bash
-make test                                                          # full suite, coverage gate
-make check                                                         # ruff + tests; run before committing
-pytest tests/processing_pipeline/test_stage_3.py -k executor --no-cov   # one file/test; --no-cov skips the gate
-```
-
 Without `--no-cov`, a subset run fails on coverage even when every test passes - always add it for targeted
 runs, never to the full run.
 
 ## Coverage gate and failing tests
 
-`fail_under` in `[tool.coverage.report]` (`pyproject.toml`) is the real current number and ratchets **up**
-only. Do not lower it, and do not add `# pragma: no cover` to get under it.
+Do not add `# pragma: no cover` to get under the gate.
 
-Never weaken, skip or delete a test to go green. If a test exposes a real bug you are not fixing, leave it
-failing, mark it `@pytest.mark.xfail(strict=True, reason="...")` with a concrete reason, and report it -
-`strict=True` means it fails the suite again the moment the bug is fixed.
+`xfail(strict=True)` fails the suite again the moment the bug is fixed.

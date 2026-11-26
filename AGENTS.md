@@ -43,9 +43,6 @@ make test           # pytest (coverage gate = [tool.coverage.report] fail_under 
 pytest tests/processing_pipeline/test_stage_3.py -k executor --no-cov     # one file/test, fast
 make format         # ruff format; only run on files you are already changing (repo is not yet fully formatted)
 python scripts/run_stage.py --stage 3 --snippet-id <uuid>                  # run one stage locally, no Prefect
-PYTHONPATH=.:src python src/scripts/import_prompts_to_db.py import --from-manifest [--dry-run]   # what CI runs on merge
-PYTHONPATH=.:src python src/scripts/import_prompts_to_db.py import --version 1.2.0 --description "..." [--dry-run]
-PYTHONPATH=.:src python src/scripts/import_prompts_to_db.py diff [--stages stage_1/initial_detection ...] [--show-diff]   # prompts-vs-DB drift
 ```
 
 - `pre-commit install` enables ruff on staged files; `hooks/install-hooks.sh` installs a lint+test pre-push hook.
