@@ -191,3 +191,9 @@ Thumbs.db
 coverage.xml
 htmlcov/
 .build-status
+
+# Local agent/tool state (may hold tokens or transcripts)
+.codex/
+.playwright-mcp/
+.entire/
+.humanlayer/
