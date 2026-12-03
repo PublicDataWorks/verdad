@@ -607,6 +607,14 @@ refuses the production project unless `--allow-production` is passed.
 - **Transient Gemini errors are retried** (`src/processing_pipeline/gemini_retry.py`: 429/5xx and empty or
   unparseable output, waits of 30 s, 2 min, 5 min) in Stage 3 and Stage 4; the snippet only reaches `Error`
   after the fourth failure, with that message stored. Rerun those ids once the outage is over.
+- **Token counts per clip** (VER-490) sit in `snippets.grounding_metadata`. Stage 3 writes `token_usage`: sums for
+  the analysis model, `turns` (the counts and a `flex` flag per model turn), `restructure` (the coercion call's
+  counts and model) and `flex_turns`/`flex_drops`. Stage 4 writes `stage_4_token_usage` (`total` and `by_agent`,
+  last attempt only) and moves the Stage 3 record under `stage_3_verification_evidence.token_usage` (it stays only
+  in `previous_analysis` when that record has no `searches_performed`). A repeat carries a copy of its source's
+  counts, so sum spend with `repeat_of IS NULL`. Failed attempts are not stored; they print
+  `Stage 3 attempt failed; tokens used:` or `Stage 4 attempt failed; tokens used:`. A dropped Flex call leaves no
+  counts.
 - **Stage 4 reviews carry a tool record and a citation check** (VER-391) in `snippets.grounding_metadata`:
   `stage_4_tool_record` lists every `searxng_web_search` / `web_url_read` call (query or URL, status, returned URLs;
   the record's `time_range` is null since VER-392 hid that argument from the Stage 4 searcher),
