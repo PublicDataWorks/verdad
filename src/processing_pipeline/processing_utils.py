@@ -8,6 +8,20 @@ from google.genai.types import (
 
 from utils import optional_task
 
+USAGE_FIELDS = (
+    "prompt_token_count",
+    "cached_content_token_count",
+    "candidates_token_count",
+    "thoughts_token_count",
+    "tool_use_prompt_token_count",
+    "total_token_count",
+)
+
+
+def usage_metadata_to_dict(usage_metadata) -> dict:
+    """Flatten the SDK's ``usage_metadata`` into ``{field: int}`` (missing counts become 0)."""
+    return {field: getattr(usage_metadata, field, None) or 0 for field in USAGE_FIELDS}
+
 
 def normalize_embedding(embedding: list[float]):
     """L2-normalize an embedding to exact unit length.

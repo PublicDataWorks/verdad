@@ -239,6 +239,21 @@ def test_usage_is_summed_over_every_turn():
     assert "flex_turns" not in usage
 
 
+def test_usage_keeps_the_counts_of_each_turn():
+    first = model_turn(tool_call("run", cmd="q"))
+    first.usage_metadata = GenerateContentResponseUsageMetadata(prompt_token_count=100, total_token_count=120)
+    second = model_turn(Part.from_text(text="done"))
+    second.usage_metadata = GenerateContentResponseUsageMetadata(
+        prompt_token_count=150, cached_content_token_count=90, total_token_count=200
+    )
+
+    _, _, usage, _ = run(fake_client(first, second))
+
+    assert [turn["prompt_token_count"] for turn in usage["turns"]] == [100, 150]
+    assert [turn["cached_content_token_count"] for turn in usage["turns"]] == [0, 90]
+    assert [turn["flex"] for turn in usage["turns"]] == [False, False]
+
+
 def run_flex(client):
     return asyncio.run(
         analyze(
@@ -336,6 +351,7 @@ def test_open_breaker_sends_the_analysis_on_standard():
     assert tiers(client) == [None]
     assert usage["flex_turns"] == 0
     assert usage["flex_drops"] == 0
+    assert [turn["flex"] for turn in usage["turns"]] == [False]
 
 
 def test_drops_across_analyses_open_the_breaker():
@@ -369,6 +385,7 @@ def test_flex_drop_redoes_the_turn_on_standard_and_stays_there(drop):
     assert tiers(client) == [ServiceTier.FLEX, ServiceTier.FLEX, None, None]
     assert usage["flex_turns"] == 1
     assert usage["flex_drops"] == 1
+    assert [turn["flex"] for turn in usage["turns"]] == [True, False, False]
 
 
 def test_flex_drop_on_the_last_turn_keeps_tools_off(monkeypatch):
@@ -379,10 +396,11 @@ def test_flex_drop_on_the_last_turn_keeps_tools_off(monkeypatch):
         model_turn(Part.from_text(text="done")),
     )
 
-    text, *_ = run_flex(client)
+    text, _, usage, _ = run_flex(client)
 
     assert text == "done"
     assert tiers(client) == [ServiceTier.FLEX, ServiceTier.FLEX, None]
+    assert [turn["flex"] for turn in usage["turns"]] == [True, False]
     assert tool_modes(client) == [None, FunctionCallingConfigMode.NONE, FunctionCallingConfigMode.NONE]
 
 

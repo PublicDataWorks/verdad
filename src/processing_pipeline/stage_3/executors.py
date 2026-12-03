@@ -23,7 +23,7 @@ from pydantic import ValidationError
 
 from processing_pipeline.gemini_retry import FLEX_HTTP_OPTIONS, is_transient
 from processing_pipeline.model_config import ModelName, stage3_restructure_model, thinking_config
-from processing_pipeline.processing_utils import get_safety_settings
+from processing_pipeline.processing_utils import USAGE_FIELDS, get_safety_settings, usage_metadata_to_dict
 from processing_pipeline.kb_sources import parse_iso_date, url_key
 from processing_pipeline.stage_3.models import (
     Stage3Output,
@@ -59,16 +59,6 @@ PREFETCHED_SOURCES_HEADER = (
     "## Pre-fetched search results\n\n"
     "These web search results were fetched before this analysis for the claims flagged in this clip; treat them "
     "like results from your search tool, and still search when they do not settle a claim.\n"
-)
-
-
-USAGE_FIELDS = (
-    "prompt_token_count",
-    "cached_content_token_count",
-    "candidates_token_count",
-    "thoughts_token_count",
-    "tool_use_prompt_token_count",
-    "total_token_count",
 )
 
 
@@ -113,11 +103,6 @@ def prefetched_sources_text(sources: list[dict]) -> str:
         lines.extend(f"Excerpt: {excerpt}" for excerpt in source["excerpts"])
         lines.append("")
     return "\n".join(lines)
-
-
-def usage_metadata_to_dict(usage_metadata) -> dict:
-    """Flatten the SDK's ``usage_metadata`` into ``{field: int}`` (missing counts become 0)."""
-    return {field: getattr(usage_metadata, field, None) or 0 for field in USAGE_FIELDS}
 
 
 class ObservedToolOutput:
@@ -209,6 +194,7 @@ class Stage3Executor:
         # Upload audio file
         uploaded_audio_file = gemini_client.files.upload(file=audio_file)
 
+        usage: dict = {}
         try:
             while uploaded_audio_file.state.name == "PROCESSING":
                 print("Processing the uploaded audio file...")
@@ -224,6 +210,7 @@ class Stage3Executor:
                 system_instruction=prompt_version["system_instruction"],
                 service_tier=service_tier,
                 prefetched_sources=prefetched_sources,
+                usage=usage,
             )
 
             # Validate with Pydantic, fall back to schema restructuring
@@ -231,7 +218,7 @@ class Stage3Executor:
 
             if not output:
                 output = await cls.__structure_with_schema(
-                    gemini_client, analysis_text, prompt_version["output_schema"]
+                    gemini_client, analysis_text, prompt_version["output_schema"], usage
                 )
 
             # Deterministic evidence gate: never let an unevidenced analysis reach the analyst feed. A
@@ -249,7 +236,7 @@ class Stage3Executor:
             evidence_gate = output.pop("evidence_gate")
             grounding_metadata = dict(output.get("verification_evidence") or {})
             grounding_metadata["tool_usage"] = observed.tool_usage(output.get("verification_evidence"))
-            # The analysis model's tokens only, not the restructure call's (VER-476 cost per clip).
+            # The sums are the analysis model's; turns and the restructure call have their own keys.
             grounding_metadata["token_usage"] = usage
             if prefetched_sources:
                 grounding_metadata["prefetched_sources"] = len(prefetched_sources)
@@ -261,8 +248,13 @@ class Stage3Executor:
                 "response": output,
                 "grounding_metadata": json.dumps(grounding_metadata, indent=2),
                 "thought_summaries": thought_summaries or output.get("thought_summaries"),
-                "usage": usage,
+                # Counters only: evaluate_prompt.py sums every value.
+                "usage": {field: count for field, count in usage.items() if isinstance(count, int)},
             }
+        except Exception:
+            if usage.get("turns"):
+                print(f"Stage 3 attempt failed; tokens used: {json.dumps(usage)}")
+            raise
         finally:
             # A failed delete must not discard a finished analysis; the Files API drops uploads after 48 h anyway.
             if uploaded_audio_file:
@@ -281,6 +273,7 @@ class Stage3Executor:
         system_instruction: str,
         service_tier: ServiceTier | None = None,
         prefetched_sources: list[dict] | None = None,
+        usage: dict | None = None,
     ):
         """
         Analyze using the GenAI SDK with web search tools.
@@ -292,16 +285,21 @@ class Stage3Executor:
         ``KeyError`` and fails the whole analysis. Here an unknown name is answered
         with a function-response error, which lets the model correct itself.
 
+        Args:
+            usage: filled in place when given, so the caller keeps the counts if this raises
+
         Returns:
             tuple: (analysis_text, thought_summaries, usage, observed) where usage is the token
             accounting summed over every model turn as a plain dict (see ``usage_metadata_to_dict``), plus
+            ``turns`` (the counts and a Flex flag per turn) and
             ``flex_turns``/``flex_drops`` when ``service_tier`` asked for Flex, and
             observed is an ``ObservedToolOutput`` with the ``url_key`` of every URL the tools returned and
             the publication dates the search tool reported for them (see ``__call_tool``)
         """
         print("Analyzing with SDK + web search tools...")
 
-        usage = dict.fromkeys(USAGE_FIELDS, 0)  # every turn is billed, so sum them
+        usage = {} if usage is None else usage
+        usage |= dict.fromkeys(USAGE_FIELDS, 0) | {"turns": []}  # every turn is billed, so sum them
         if service_tier:
             usage |= {"flex_turns": 0, "flex_drops": 0}
             if not FLEX_BREAKER.allows():
@@ -366,8 +364,10 @@ class Stage3Executor:
                 response = await gemini_client.aio.models.generate_content(
                     model=model_name, contents=contents, config=config
                 )
-            for field, count in usage_metadata_to_dict(response.usage_metadata).items():
+            turn_usage = usage_metadata_to_dict(response.usage_metadata)
+            for field, count in turn_usage.items():
                 usage[field] += count
+            usage["turns"].append(turn_usage | {"flex": bool(config.service_tier)})
             function_calls = cls.__function_calls(response)
             if not function_calls:
                 break
@@ -495,6 +495,7 @@ class Stage3Executor:
         gemini_client: genai.Client,
         analysis_text: str,
         output_schema: dict,
+        usage: dict,
     ):
         print("Restructuring response with schema validation...")
 
@@ -523,6 +524,7 @@ class Stage3Executor:
             ),
         )
 
+        usage["restructure"] = usage_metadata_to_dict(response.usage_metadata) | {"model": model_name}
         parsed_response = response.parsed
 
         if not parsed_response:
