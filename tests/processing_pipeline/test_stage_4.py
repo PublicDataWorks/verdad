@@ -19,6 +19,7 @@ from processing_pipeline.stage_4 import (
     submit_snippet_review_result,
 )
 from processing_pipeline.stage_4.constants import Stage4SubStage
+from processing_pipeline.stage_4.executor import TokenUsagePlugin
 
 PROMPT_VERSIONS = {
     sub_stage.value: {"id": f"pv-{sub_stage.value}", "system_instruction": f"{sub_stage.value} instructions"}
@@ -603,6 +604,87 @@ class TestStage4:
         }
         record = {"searches": [], "fetches": [], "observed_urls": []}
         assert json.loads(Stage4Executor._build_grounding_metadata("", "", "", record)) == {"stage_4_tool_record": record}
+        usage = {"total": {"prompt_token_count": 7}, "by_agent": {"reviewer": {"prompt_token_count": 7}}}
+        assert json.loads(Stage4Executor._build_grounding_metadata("", "", "", None, usage)) == {
+            "stage_4_token_usage": usage
+        }
+        assert Stage4Executor._build_grounding_metadata("", "", "", None, {}) is None
+
+    def test_token_usage_plugin_sums_tokens_per_agent_and_in_total(self):
+        plugin = TokenUsagePlugin()
+
+        def respond(agent_name, **counts):
+            usage_metadata = types.GenerateContentResponseUsageMetadata(**counts) if counts else None
+            result = asyncio.run(
+                plugin.after_model_callback(
+                    callback_context=Mock(agent_name=agent_name), llm_response=Mock(usage_metadata=usage_metadata)
+                )
+            )
+            assert result is None  # the response goes on unchanged
+
+        respond("web_researcher", prompt_token_count=100, candidates_token_count=10)
+        respond("web_researcher", prompt_token_count=50, thoughts_token_count=5)
+        respond("analysis_reviewer", prompt_token_count=7)
+        respond("analysis_reviewer")
+
+        assert plugin.usage["total"]["prompt_token_count"] == 157
+        assert plugin.usage["by_agent"]["web_researcher"]["prompt_token_count"] == 150
+        assert plugin.usage["by_agent"]["web_researcher"]["candidates_token_count"] == 10
+        assert plugin.usage["by_agent"]["web_researcher"]["thoughts_token_count"] == 5
+        assert plugin.usage["by_agent"]["analysis_reviewer"]["prompt_token_count"] == 7
+
+    def _run_review(self, final_state):
+        """Stage4Executor.run_async on a fake ADK runner whose one model response reports 900 prompt tokens."""
+        with (
+            patch(
+                "processing_pipeline.stage_4.executor.build_review_pipeline",
+                return_value=(Mock(), Mock(close=AsyncMock())),
+            ),
+            patch(
+                "processing_pipeline.stage_4.executor.InMemorySessionService",
+                return_value=Mock(create_session=AsyncMock(), get_session=AsyncMock(return_value=Mock(state=final_state))),
+            ),
+            patch("processing_pipeline.stage_4.executor.App") as app,
+            patch("processing_pipeline.stage_4.executor.Runner") as runner,
+        ):
+
+            async def events(**_):
+                plugin = next(p for p in app.call_args.kwargs["plugins"] if isinstance(p, TokenUsagePlugin))
+                await plugin.after_model_callback(
+                    callback_context=Mock(agent_name="analysis_reviewer"),
+                    llm_response=Mock(
+                        usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=900)
+                    ),
+                )
+                yield Mock(author="analysis_reviewer", content=None)
+
+            runner.return_value.run_async = events
+            return asyncio.run(
+                Stage4Executor.run_async(
+                    snippet_id="s1",
+                    transcription="t",
+                    disinformation_snippet="d",
+                    metadata={"k": "v"},
+                    analysis_json={"a": 1},
+                    recorded_at="2026-12-01T00:00:00+00:00",
+                    current_time="2026-12-02T00:00:00+00:00",
+                    prompt_versions=PROMPT_VERSIONS,
+                    reviewer_model=GeminiModel.GEMINI_2_5_PRO,
+                )
+            )
+
+    def test_stage_4_executor_stores_the_token_sums_of_the_run(self):
+        _, grounding_metadata = self._run_review({"revised_analysis": {"title": "t"}})
+
+        token_usage = json.loads(grounding_metadata)["stage_4_token_usage"]
+        assert token_usage["total"]["prompt_token_count"] == 900
+        assert token_usage["by_agent"]["analysis_reviewer"]["prompt_token_count"] == 900
+
+    def test_stage_4_executor_prints_the_tokens_of_a_failed_attempt(self, capsys):
+        with pytest.raises(ValueError, match="No revised analysis"):
+            self._run_review({})
+
+        assert 'Stage 4 attempt failed; tokens used: {"by_agent": {"analysis_reviewer"' in capsys.readouterr().out
 
     # --- analysis_review flow --------------------------------------------------------
 
