@@ -343,6 +343,18 @@ class TestStage1Executor:
 
         assert "Detection token usage: prompt=10455 cached=5400" in capsys.readouterr().out
 
+    def test_run_logs_thinking_and_output_token_counts(self, capsys):
+        client = self._client(parsed={"flagged_snippets": []})
+        client.models.generate_content.return_value.usage_metadata = GenerateContentResponseUsageMetadata(
+            prompt_token_count=10455, cached_content_token_count=5400, thoughts_token_count=210, candidates_token_count=85
+        )
+
+        Stage1Executor.run(client, GeminiModel.GEMINI_2_5_FLASH, "T", {}, PROMPT_VERSION)
+
+        assert (
+            "Detection token usage: prompt=10455 cached=5400 thoughts=210 output=85" in capsys.readouterr().out
+        )
+
     def test_run_logs_zero_cached_tokens_when_gemini_reports_none(self, capsys):
         client = self._client(parsed={"flagged_snippets": []})
         client.models.generate_content.return_value.usage_metadata = GenerateContentResponseUsageMetadata(

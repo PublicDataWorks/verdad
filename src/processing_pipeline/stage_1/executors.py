@@ -201,7 +201,12 @@ class Stage1Executor:
         usage = result.usage_metadata
         prompt_tokens = getattr(usage, "prompt_token_count", None) or 0
         cached_tokens = getattr(usage, "cached_content_token_count", None) or 0
-        print(f"Detection token usage: prompt={prompt_tokens} cached={cached_tokens}")
+        thoughts_tokens = getattr(usage, "thoughts_token_count", None) or 0
+        output_tokens = getattr(usage, "candidates_token_count", None) or 0
+        print(
+            f"Detection token usage: prompt={prompt_tokens} cached={cached_tokens} "
+            f"thoughts={thoughts_tokens} output={output_tokens}"
+        )
 
         if not result.parsed:
             if not result.candidates:

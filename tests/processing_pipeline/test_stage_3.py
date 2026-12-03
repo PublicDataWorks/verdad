@@ -13,6 +13,8 @@ from prefect.states import Cancelling, Crashed
 
 from processing_pipeline.constants import GeminiModel, ProcessingStatus
 from processing_pipeline.gemini_retry import GEMINI_HTTP_OPTIONS
+from processing_pipeline.model_config import stage3_restructure_model
+from processing_pipeline.processing_utils import USAGE_FIELDS
 from processing_pipeline.stage_3 import (
     Stage3Executor,
     copy_repeat_analysis,
@@ -26,7 +28,6 @@ from processing_pipeline.stage_3 import (
     stage_1_excerpt,
     update_snippet_in_supabase,
 )
-from processing_pipeline.stage_3.executors import USAGE_FIELDS
 from processing_pipeline.stage_3.flows import reset_snippet_status_hook
 
 SNIPPET_SELECT = (
@@ -722,7 +723,7 @@ class TestStage3:
     def test_process_snippet_invalid_response(self, mock_supabase_client, sample_snippet, mock_gemini_client):
         """Unparseable analysis + failed schema restructuring is recorded as an error on the snippet"""
         analysis_response = model_response("not json at all")
-        restructure_response = Mock(parsed=None, candidates=[Mock(finish_reason=FinishReason.STOP)])
+        restructure_response = Mock(usage_metadata=None, parsed=None, candidates=[Mock(finish_reason=FinishReason.STOP)])
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response] * 4
 
         with patch("processing_pipeline.gemini_retry.asyncio.sleep", new=AsyncMock()) as mock_sleep:
@@ -750,16 +751,21 @@ class TestStage3:
 
     def test_stage_3_executor_restructures_with_schema(self, mock_gemini_client):
         analysis_response = model_response('{"test": "response"}')
-        restructure_response = Mock(parsed={"test": "response", "is_convertible": True})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
 
         result = self._run_executor(mock_gemini_client)
 
         assert result["response"] == {"test": "response", "is_convertible": True}
         # no verification_evidence in the output, no tool ran
+        zeros = dict.fromkeys(USAGE_FIELDS, 0)
         assert json.loads(result["grounding_metadata"]) == {
             "tool_usage": {"calls": {}, "sources_by_tool": {}},
-            "token_usage": dict.fromkeys(USAGE_FIELDS, 0),
+            "token_usage": {
+                **zeros,
+                "turns": [{**zeros, "flex": False}],
+                "restructure": {**zeros, "model": stage3_restructure_model()},
+            },
         }
         assert result["thought_summaries"] is None
         assert result["usage"] == dict.fromkeys(USAGE_FIELDS, 0)  # the response double reports no usage
@@ -780,7 +786,7 @@ class TestStage3:
     def test_stage_3_executor_thinking_and_restructure_model_on_gemini_3(self, mock_gemini_client, monkeypatch):
         monkeypatch.setenv("STAGE3_RESTRUCTURE_MODEL", "gemini-3.5-flash-lite")
         analysis_response = model_response('{"test": "response"}')
-        restructure_response = Mock(parsed={"test": "response", "is_convertible": True})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
 
         asyncio.run(
@@ -804,7 +810,7 @@ class TestStage3:
     def test_stage_3_executor_thinking_on_2_5(self, mock_gemini_client, monkeypatch):
         monkeypatch.setenv("STAGE3_RESTRUCTURE_MODEL", "gemini-2.5-flash")
         analysis_response = model_response('{"test": "response"}')
-        restructure_response = Mock(parsed={"test": "response", "is_convertible": True})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
 
         self._run_executor(mock_gemini_client)
@@ -818,7 +824,7 @@ class TestStage3:
         thought_part = text_part("thinking...", thought=True)
         answer_part = text_part('{"test": "response"}')
         analysis_response = model_response('{"test": "response"}', parts=[thought_part, answer_part])
-        restructure_response = Mock(parsed={"test": "response", "is_convertible": True})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
 
         result = self._run_executor(mock_gemini_client)
@@ -830,15 +836,52 @@ class TestStage3:
         analysis_response.usage_metadata = GenerateContentResponseUsageMetadata(
             prompt_token_count=40_000, cached_content_token_count=32_000, candidates_token_count=900
         )
-        restructure_response = Mock(parsed={"test": "response", "is_convertible": True})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
 
         result = self._run_executor(mock_gemini_client)
 
         token_usage = json.loads(result["grounding_metadata"])["token_usage"]
-        assert token_usage == result["usage"]
+        assert {field: token_usage[field] for field in USAGE_FIELDS} == result["usage"]
         assert token_usage["cached_content_token_count"] == 32_000
         assert token_usage["prompt_token_count"] == 40_000
+
+    def test_stage_3_executor_stores_restructure_tokens_apart_from_the_analysis_sums(self, mock_gemini_client):
+        analysis_response = model_response('{"test": "response"}')
+        analysis_response.usage_metadata = GenerateContentResponseUsageMetadata(prompt_token_count=40_000)
+        restructure_response = Mock(
+            usage_metadata=GenerateContentResponseUsageMetadata(prompt_token_count=1_200, candidates_token_count=300),
+            parsed={"test": "response", "is_convertible": True},
+        )
+        mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
+
+        result = self._run_executor(mock_gemini_client)
+
+        token_usage = json.loads(result["grounding_metadata"])["token_usage"]
+        assert token_usage["prompt_token_count"] == 40_000
+        assert token_usage["restructure"]["prompt_token_count"] == 1_200
+        assert token_usage["restructure"]["candidates_token_count"] == 300
+        assert token_usage["restructure"]["model"] == stage3_restructure_model()
+        assert set(result["usage"]) == set(USAGE_FIELDS)
+
+    def test_stage_3_executor_prints_the_tokens_of_a_failed_attempt(self, mock_gemini_client, capsys):
+        analysis_response = model_response('{"test": "response"}')
+        analysis_response.usage_metadata = GenerateContentResponseUsageMetadata(prompt_token_count=40_000)
+        restructure_response = Mock(usage_metadata=None, parsed={"is_convertible": False})
+        mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
+
+        with pytest.raises(ValueError, match="could not be converted"):
+            self._run_executor(mock_gemini_client)
+
+        assert 'Stage 3 attempt failed; tokens used: {"prompt_token_count": 40000' in capsys.readouterr().out
+
+    def test_stage_3_executor_prints_no_tokens_when_the_first_call_fails(self, mock_gemini_client, capsys):
+        mock_gemini_client.aio.models.generate_content.side_effect = RuntimeError("boom")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            self._run_executor(mock_gemini_client)
+
+        assert "Stage 3 attempt failed" not in capsys.readouterr().out
 
     @pytest.mark.parametrize(
         "prefetched_sources, overall",
@@ -872,7 +915,7 @@ class TestStage3:
         }
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response('{"test": "response"}'),
-            Mock(parsed=verdict),
+            Mock(usage_metadata=None, parsed=verdict),
         ]
 
         result = self._run_executor(mock_gemini_client, prefetched_sources=prefetched_sources)
@@ -882,7 +925,7 @@ class TestStage3:
     def test_stage_3_executor_records_the_prefetched_source_count(self, mock_gemini_client):
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response('{"test": "response"}'),
-            Mock(parsed={"test": "response", "is_convertible": True}),
+            Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True}),
         ]
         sources = [
             {"title": "AP", "url": "https://apnews.com/article/x", "excerpts": ["..."]},
@@ -896,7 +939,7 @@ class TestStage3:
     def test_stage_3_executor_keeps_result_when_delete_fails(self, mock_gemini_client):
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response('{"x": 1}'),
-            Mock(parsed={"is_convertible": True}),
+            Mock(usage_metadata=None, parsed={"is_convertible": True}),
         ]
         mock_gemini_client.files.delete.side_effect = httpx.ReadTimeout("stalled")
 
@@ -911,7 +954,7 @@ class TestStage3:
         mock_gemini_client.files.upload.return_value = processing
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response('{"x": 1}'),
-            Mock(parsed={"is_convertible": True}),
+            Mock(usage_metadata=None, parsed={"is_convertible": True}),
         ]
 
         with patch("processing_pipeline.stage_3.executors.asyncio.sleep", new=AsyncMock()) as mock_sleep:
@@ -933,7 +976,7 @@ class TestStage3:
     def test_stage_3_executor_not_convertible(self, mock_gemini_client):
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response("prose"),
-            Mock(parsed={"is_convertible": False}),
+            Mock(usage_metadata=None, parsed={"is_convertible": False}),
         ]
 
         with pytest.raises(ValueError, match="could not be converted"):

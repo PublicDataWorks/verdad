@@ -1,7 +1,9 @@
 import json
 from typing import Optional
 
+from google.adk.agents.callback_context import CallbackContext
 from google.adk.apps.app import App
+from google.adk.models.llm_response import LlmResponse
 from google.adk.plugins.base_plugin import BasePlugin
 from google.adk.runners import Runner
 from google.adk.sessions import InMemorySessionService
@@ -10,6 +12,7 @@ from google.adk.tools.tool_context import ToolContext
 from google.genai import types
 
 from processing_pipeline.model_config import ModelName
+from processing_pipeline.processing_utils import usage_metadata_to_dict
 from processing_pipeline.stage_4.agents import build_review_pipeline
 from processing_pipeline.stage_4.constants import OBSERVED_URLS_STATE_KEY
 from processing_pipeline.stage_4.tool_record import ToolRecordPlugin
@@ -32,6 +35,25 @@ class ToolErrorHandlerPlugin(BasePlugin):
     ) -> Optional[dict]:
         print(f"  [plugin] Tool '{tool.name}' failed: {error}")
         return {"error": f"Tool '{tool.name}' failed: {error}"}
+
+
+class TokenUsagePlugin(BasePlugin):
+    """Sums the tokens of every model response in ``usage``: under ``total`` and per agent in ``by_agent``."""
+
+    def __init__(self):
+        super().__init__(name="token_usage")
+        self.usage: dict = {}
+
+    async def after_model_callback(
+        self, *, callback_context: CallbackContext, llm_response: LlmResponse
+    ) -> Optional[LlmResponse]:
+        # Counted here, not on the run's events: ADK yields no event for a response without content.
+        if llm_response.usage_metadata:
+            by_agent = self.usage.setdefault("by_agent", {})
+            for sums in (self.usage.setdefault("total", {}), by_agent.setdefault(callback_context.agent_name, {})):
+                for field, count in usage_metadata_to_dict(llm_response.usage_metadata).items():
+                    sums[field] = sums.get(field, 0) + count
+        return None
 
 
 class Stage4Executor:
@@ -86,6 +108,7 @@ class Stage4Executor:
         app_name = "stage4_review"
         user_id = "pipeline"
         session_id = f"stage4_review_session_{snippet_id}"
+        token_usage = TokenUsagePlugin()
 
         try:
             await session_service.create_session(
@@ -113,7 +136,8 @@ class Stage4Executor:
             app = App(
                 name=app_name,
                 root_agent=review_pipeline,
-                plugins=[tool_record, ToolErrorHandlerPlugin()],  # recorder first: the handler ends the error chain
+                # recorder first: the handler ends the error chain
+                plugins=[tool_record, token_usage, ToolErrorHandlerPlugin()],
             )
             runner = Runner(
                 app=app,
@@ -158,18 +182,25 @@ class Stage4Executor:
                 final_session.state.get("web_research", ""),
                 final_session.state.get("kb_update_summary", ""),
                 tool_record.record.to_dict(),
+                token_usage.usage,
             )
 
             return result, grounding_metadata
 
+        except Exception:
+            if token_usage.usage:
+                print(f"Stage 4 attempt failed; tokens used: {json.dumps(token_usage.usage)}")
+            raise
         finally:
             print("Closing SEARXNG MCP connection...")
             await searxng_toolset.close()
             print("Cleanup complete.")
 
     @staticmethod
-    def _build_grounding_metadata(kb_research, web_research, kb_update_summary, tool_record: dict | None = None):
-        """Build a grounding metadata dict from research findings and the tool record."""
+    def _build_grounding_metadata(
+        kb_research, web_research, kb_update_summary, tool_record: dict | None = None, token_usage: dict | None = None
+    ):
+        """Build a grounding metadata dict from research findings, the tool record and the token sums."""
         metadata = {}
         if kb_research:
             metadata["kb_research"] = kb_research
@@ -179,4 +210,6 @@ class Stage4Executor:
             metadata["kb_updates"] = kb_update_summary
         if tool_record is not None:
             metadata["stage_4_tool_record"] = tool_record
+        if token_usage:
+            metadata["stage_4_token_usage"] = token_usage
         return json.dumps(metadata) if metadata else None
