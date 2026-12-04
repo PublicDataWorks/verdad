@@ -14,7 +14,9 @@ from processing_pipeline.constants import (
 from processing_pipeline.gemini_retry import with_retries
 from processing_pipeline.processing_utils import postprocess_snippet
 from processing_pipeline.model_config import (
+    STAGE3_FLEX_DEFAULTS,
     stage3_fallback_model,
+    stage3_flex_options,
     stage3_main_model,
     stage3_prefetch_sources,
     stage3_service_tier,
@@ -239,15 +241,22 @@ def copy_repeat_analysis(supabase_client, snippet, source):
 async def analyze_snippet(gemini_client, audio_file, metadata, prompt_version: dict, prefetched_sources=None):
     # Read outside with_retries: a bad value raises ValueError, which it would retry as transient.
     service_tier = stage3_service_tier()
+    flex = stage3_flex_options()
     return await with_retries(
         lambda: analyze_with_fallback(
-            gemini_client, audio_file, metadata, prompt_version, service_tier, prefetched_sources
+            gemini_client, audio_file, metadata, prompt_version, service_tier, prefetched_sources, flex
         )
     )
 
 
 async def analyze_with_fallback(
-    gemini_client, audio_file, metadata, prompt_version: dict, service_tier=None, prefetched_sources=None
+    gemini_client,
+    audio_file,
+    metadata,
+    prompt_version: dict,
+    service_tier=None,
+    prefetched_sources=None,
+    flex=STAGE3_FLEX_DEFAULTS,
 ):
     model = stage3_main_model()
 
@@ -261,6 +270,7 @@ async def analyze_with_fallback(
             prompt_version=prompt_version,
             service_tier=service_tier,
             prefetched_sources=prefetched_sources,
+            flex=flex,
         )
     except (errors.ServerError, errors.ClientError) as e:
         if e.code in [HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN]:

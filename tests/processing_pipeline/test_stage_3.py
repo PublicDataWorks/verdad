@@ -13,12 +13,13 @@ from prefect.states import Cancelling, Crashed
 
 from processing_pipeline.constants import GeminiModel, ProcessingStatus
 from processing_pipeline.gemini_retry import GEMINI_HTTP_OPTIONS
-from processing_pipeline.model_config import stage3_restructure_model
+from processing_pipeline.model_config import Stage3FlexOptions, stage3_restructure_model
 from processing_pipeline.processing_utils import USAGE_FIELDS
 from processing_pipeline.stage_3 import (
     Stage3Executor,
     copy_repeat_analysis,
     download_audio_file_from_s3,
+    executors,
     fetch_a_new_snippet_from_supabase,
     fetch_a_specific_snippet_from_supabase,
     find_repeat_source,
@@ -428,6 +429,7 @@ class TestStage3:
             prompt_version=PROMPT_VERSION,
             service_tier=None,
             prefetched_sources=None,
+            flex=Stage3FlexOptions(),
         )
         kwargs = mock_supabase_client.update_snippet.call_args.kwargs
         assert kwargs["status"] == ProcessingStatus.READY_FOR_REVIEW
@@ -635,6 +637,30 @@ class TestStage3:
         assert (snippet_id, status) == ("test-id", ProcessingStatus.ERROR)
         assert "STAGE3_SERVICE_TIER='flexx'" in error_message
 
+    def test_process_snippet_passes_the_flex_options_to_the_main_model(
+        self, mock_supabase_client, sample_snippet, analysis_result, monkeypatch
+    ):
+        monkeypatch.setenv("STAGE3_FLEX_RETRIES", "3")
+        with patch(
+            "processing_pipeline.stage_3.tasks.Stage3Executor.run_async", new=AsyncMock(return_value=analysis_result)
+        ) as mock_run, patch("processing_pipeline.stage_3.tasks.postprocess_snippet"):
+            self._process(mock_supabase_client, sample_snippet, skip_review=True)
+
+        assert mock_run.await_args.kwargs["flex"] == Stage3FlexOptions(retries=3)
+
+    def test_process_snippet_bad_flex_retries_fails_without_retries(
+        self, mock_supabase_client, sample_snippet, monkeypatch
+    ):
+        monkeypatch.setenv("STAGE3_FLEX_RETRIES", "many")
+        with patch("processing_pipeline.stage_3.tasks.Stage3Executor.run_async", new=AsyncMock()) as mock_run, patch(
+            "processing_pipeline.gemini_retry.asyncio.sleep", new=AsyncMock()
+        ) as mock_sleep:
+            self._process(mock_supabase_client, sample_snippet, skip_review=True)
+
+        mock_run.assert_not_awaited()
+        mock_sleep.assert_not_awaited()
+        assert "STAGE3_FLEX_RETRIES='many'" in mock_supabase_client.set_snippet_status.call_args.args[2]
+
     PREFETCHED = [{"title": "AP story", "url": "https://apnews.com/article/x", "excerpts": ["first"]}]
 
     def _process_with_prefetch(self, supabase_client, snippet, run, parallel):
@@ -749,6 +775,24 @@ class TestStage3:
             )
         )
 
+    def test_stage_3_executor_retries_flex_as_the_options_say(self, mock_gemini_client, monkeypatch):
+        monkeypatch.setattr(executors, "FLEX_BREAKER", executors.FlexBreaker())
+        at_capacity = errors.ServerError(503, {"error": {"message": "busy", "status": "UNAVAILABLE"}})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
+        mock_gemini_client.aio.models.generate_content.side_effect = [
+            at_capacity,
+            model_response('{"test": "response"}'),
+            restructure_response,
+        ]
+
+        with patch("processing_pipeline.stage_3.executors.asyncio.sleep", new=AsyncMock()):
+            result = self._run_executor(
+                mock_gemini_client, service_tier=ServiceTier.FLEX, flex=Stage3FlexOptions(retries=1)
+            )
+
+        turns = json.loads(result["grounding_metadata"])["token_usage"]["turns"]
+        assert [(turn["flex"], turn["flex_tries"]) for turn in turns] == [(True, 2)]
+
     def test_stage_3_executor_restructures_with_schema(self, mock_gemini_client):
         analysis_response = model_response('{"test": "response"}')
         restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
@@ -763,7 +807,7 @@ class TestStage3:
             "tool_usage": {"calls": {}, "sources_by_tool": {}},
             "token_usage": {
                 **zeros,
-                "turns": [{**zeros, "flex": False}],
+                "turns": [{**zeros, "flex": False, "flex_tries": 0}],
                 "restructure": {**zeros, "model": stage3_restructure_model()},
             },
         }

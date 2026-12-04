@@ -23,6 +23,7 @@ from google.genai.types import (
 
 from processing_pipeline.constants import GeminiModel
 from processing_pipeline.gemini_retry import FLEX_HTTP_OPTIONS, GEMINI_HTTP_OPTIONS
+from processing_pipeline.model_config import Stage3FlexOptions
 from processing_pipeline.stage_3 import executors
 from processing_pipeline.stage_3.executors import Stage3Executor
 from processing_pipeline.stage_3.models import cited_url_keys
@@ -252,9 +253,10 @@ def test_usage_keeps_the_counts_of_each_turn():
     assert [turn["prompt_token_count"] for turn in usage["turns"]] == [100, 150]
     assert [turn["cached_content_token_count"] for turn in usage["turns"]] == [0, 90]
     assert [turn["flex"] for turn in usage["turns"]] == [False, False]
+    assert [turn["flex_tries"] for turn in usage["turns"]] == [0, 0]
 
 
-def run_flex(client):
+def run_flex(client, **kwargs):
     return asyncio.run(
         analyze(
             gemini_client=client,
@@ -263,6 +265,7 @@ def run_flex(client):
             user_prompt="analyze this",
             system_instruction="be careful",
             service_tier=ServiceTier.FLEX,
+            **kwargs,
         )
     )
 
@@ -326,8 +329,22 @@ def test_breaker_opens_after_drops_in_a_row_and_closes_after_the_pause(monkeypat
     breaker.record(dropped=True)
     assert not breaker.allows()
 
-    now[0] += executors.FlexBreaker.PAUSE_S
+    now[0] += Stage3FlexOptions().pause_s
     assert breaker.allows()
+
+
+def test_breaker_pause_can_be_shortened(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(executors.time, "monotonic", lambda: now[0])
+    for _ in range(executors.FlexBreaker.MAX_DROPS):
+        run_flex(
+            fake_client(TimeoutError(), model_turn(Part.from_text(text="done"))),
+            flex=Stage3FlexOptions(pause_s=300),
+        )
+    assert not executors.FLEX_BREAKER.allows()
+
+    now[0] += 300
+    assert executors.FLEX_BREAKER.allows()
 
 
 def test_breaker_success_resets_the_drop_count():
@@ -386,6 +403,87 @@ def test_flex_drop_redoes_the_turn_on_standard_and_stays_there(drop):
     assert usage["flex_turns"] == 1
     assert usage["flex_drops"] == 1
     assert [turn["flex"] for turn in usage["turns"]] == [True, False, False]
+    assert [turn["flex_tries"] for turn in usage["turns"]] == [1, 1, 0]
+
+
+def at_capacity():
+    return errors.ServerError(503, {"error": {"message": "busy", "status": "UNAVAILABLE"}})
+
+
+@pytest.fixture
+def flex_sleep(monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(executors.asyncio, "sleep", sleep)
+    return sleep
+
+
+def waits(sleep):
+    return [call.args[0] for call in sleep.await_args_list]
+
+
+def test_flex_503_is_retried_on_flex(flex_sleep):
+    client = fake_client(at_capacity(), model_turn(Part.from_text(text="done")))
+
+    text, _, usage, _ = run_flex(client, flex=Stage3FlexOptions(retries=2))
+
+    assert text == "done"
+    assert tiers(client) == [ServiceTier.FLEX, ServiceTier.FLEX]
+    assert (usage["flex_turns"], usage["flex_drops"]) == (1, 0)
+    assert [(turn["flex"], turn["flex_tries"]) for turn in usage["turns"]] == [(True, 2)]
+    assert waits(flex_sleep) == [15]
+    assert executors.FLEX_BREAKER.drops == 0
+
+
+def test_flex_retries_used_up_redo_the_turn_on_standard(flex_sleep):
+    client = fake_client(at_capacity(), at_capacity(), at_capacity(), model_turn(Part.from_text(text="done")))
+
+    text, _, usage, _ = run_flex(client, flex=Stage3FlexOptions(retries=2))
+
+    assert text == "done"
+    assert tiers(client) == [ServiceTier.FLEX, ServiceTier.FLEX, ServiceTier.FLEX, None]
+    assert (usage["flex_turns"], usage["flex_drops"]) == (0, 1)
+    assert [(turn["flex"], turn["flex_tries"]) for turn in usage["turns"]] == [(False, 3)]
+    assert waits(flex_sleep) == [15, 30]
+    assert executors.FLEX_BREAKER.drops == 1  # one give-up, not one per try
+
+
+def test_flex_retries_are_one_budget_per_analysis(flex_sleep):
+    client = fake_client(
+        at_capacity(),
+        model_turn(tool_call("run", cmd="q")),
+        at_capacity(),
+        at_capacity(),
+        model_turn(Part.from_text(text="done")),
+    )
+
+    _, _, usage, _ = run_flex(client, flex=Stage3FlexOptions(retries=2))
+
+    assert tiers(client) == [ServiceTier.FLEX] * 4 + [None]
+    assert [(turn["flex"], turn["flex_tries"]) for turn in usage["turns"]] == [(True, 2), (False, 2)]
+    assert waits(flex_sleep) == [15, 15]
+
+
+def test_flex_retry_waits_double_up_to_a_cap(flex_sleep):
+    client = fake_client(*[at_capacity() for _ in range(5)], model_turn(Part.from_text(text="done")))
+
+    run_flex(client, flex=Stage3FlexOptions(retries=5))
+
+    assert waits(flex_sleep) == [15, 30, 60, 120, 120]
+
+
+@pytest.mark.parametrize(
+    "drop",
+    [errors.ClientError(429, {"error": {"message": "busy", "status": "RESOURCE_EXHAUSTED"}}), TimeoutError()],
+    ids=["429", "timeout"],
+)
+def test_flex_drop_other_than_503_is_not_retried_on_flex(drop, flex_sleep):
+    client = fake_client(drop, model_turn(Part.from_text(text="done")))
+
+    _, _, usage, _ = run_flex(client, flex=Stage3FlexOptions(retries=2))
+
+    assert tiers(client) == [ServiceTier.FLEX, None]
+    assert usage["flex_drops"] == 1
+    flex_sleep.assert_not_awaited()
 
 
 def test_flex_drop_on_the_last_turn_keeps_tools_off(monkeypatch):
