@@ -136,6 +136,9 @@ Options of `follow`: `--hours` (48), `--runs` per arm and clip (2), `--max-in-fl
 
 ### What must not change during a run
 
+- The Machine runs the pipeline code of the commit it is given, not the code deployed on the workers.
+  Start a run only when the worker release is built from that commit's base on `main`; a merge that
+  is not deployed yet would make the kit baseline differ from production.
 - A tool or worker change (for example a User-Agent fix for page reads) lands before a run starts,
   never during one: the kit baseline would stop matching production.
 - A Stage 3 prompt merge activates a new prompt (`prompts-deploy.yml`). The follower only takes
