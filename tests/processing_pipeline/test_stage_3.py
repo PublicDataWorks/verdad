@@ -430,6 +430,7 @@ class TestStage3:
             service_tier=None,
             prefetched_sources=None,
             flex=Stage3FlexOptions(),
+            cache_prompt=False,
         )
         kwargs = mock_supabase_client.update_snippet.call_args.kwargs
         assert kwargs["status"] == ProcessingStatus.READY_FOR_REVIEW
@@ -648,6 +649,21 @@ class TestStage3:
 
         assert mock_run.await_args.kwargs["flex"] == Stage3FlexOptions(retries=3)
 
+    def test_process_snippet_prompt_cache_applies_to_the_main_model_only(
+        self, mock_supabase_client, sample_snippet, analysis_result, monkeypatch
+    ):
+        monkeypatch.setenv("STAGE3_PROMPT_CACHE", "true")
+        bad_request = errors.ClientError(400, {"error": {"message": "invalid", "status": "INVALID_ARGUMENT"}})
+        with patch(
+            "processing_pipeline.stage_3.tasks.Stage3Executor.run_async",
+            new=AsyncMock(side_effect=[bad_request, analysis_result]),
+        ) as mock_run, patch("processing_pipeline.stage_3.tasks.postprocess_snippet"):
+            self._process(mock_supabase_client, sample_snippet, skip_review=True)
+
+        main, fallback = mock_run.await_args_list
+        assert main.kwargs["cache_prompt"] is True
+        assert not fallback.kwargs.get("cache_prompt")
+
     def test_process_snippet_bad_flex_retries_fails_without_retries(
         self, mock_supabase_client, sample_snippet, monkeypatch
     ):
@@ -792,6 +808,25 @@ class TestStage3:
 
         turns = json.loads(result["grounding_metadata"])["token_usage"]["turns"]
         assert [(turn["flex"], turn["flex_tries"]) for turn in turns] == [(True, 2)]
+
+    def test_stage_3_executor_reads_the_fixed_prompt_from_the_cache_when_asked(self, mock_gemini_client, monkeypatch):
+        monkeypatch.setattr(executors.prompt_cache, "_CACHES", {})
+        mock_gemini_client.caches.list.return_value = []
+        mock_gemini_client.caches.create.return_value.name = "cachedContents/abc"
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
+        mock_gemini_client.aio.models.generate_content.side_effect = [
+            model_response('{"test": "response"}'),
+            restructure_response,
+        ]
+
+        self._run_executor(mock_gemini_client, cache_prompt=True)
+
+        first = mock_gemini_client.aio.models.generate_content.await_args_list[0].kwargs
+        assert first["config"].cached_content == "cachedContents/abc"
+        assert first["contents"][0].parts[0].text.startswith("\n\n## Snippet Data")
+        cached = mock_gemini_client.caches.create.call_args.kwargs["config"]
+        assert cached.contents[0].parts[0].text == PROMPT_VERSION["user_prompt"]
+        assert cached.system_instruction == PROMPT_VERSION["system_instruction"]
 
     def test_stage_3_executor_restructures_with_schema(self, mock_gemini_client):
         analysis_response = model_response('{"test": "response"}')

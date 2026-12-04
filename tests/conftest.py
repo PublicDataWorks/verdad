@@ -40,6 +40,7 @@ def production_default_models(monkeypatch):
     monkeypatch.delenv(model_config.STAGE1_TRANSCRIPTION_METHOD_ENV, raising=False)
     monkeypatch.delenv(model_config.STAGE3_FLEX_RETRIES_ENV, raising=False)
     monkeypatch.delenv(model_config.STAGE3_FLEX_PAUSE_S_ENV, raising=False)
+    monkeypatch.delenv(model_config.STAGE3_PROMPT_CACHE_ENV, raising=False)
 
 
 @pytest.fixture(autouse=True)
