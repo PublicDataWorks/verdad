@@ -75,6 +75,8 @@ STAGE3_FALLBACK = ModelSetting("STAGE3_FALLBACK_MODEL", GeminiModel.GEMINI_3_5_F
 STAGE3_RESTRUCTURE = ModelSetting("STAGE3_RESTRUCTURE_MODEL", GeminiModel.GEMINI_3_8_FLASH)
 STAGE3_REPEAT_DEDUP_ENV = "STAGE3_REPEAT_DEDUP"
 STAGE3_SERVICE_TIER_ENV = "STAGE3_SERVICE_TIER"
+STAGE3_FLEX_RETRIES_ENV = "STAGE3_FLEX_RETRIES"
+STAGE3_FLEX_PAUSE_S_ENV = "STAGE3_FLEX_PAUSE_S"
 STAGE3_PREFETCH_SOURCES_ENV = "STAGE3_PREFETCH_SOURCES"
 
 # Stage 4. Researchers stay on Flash: Pro invented citations several times more often (VER-391, PR #122)
@@ -287,6 +289,28 @@ def stage3_service_tier() -> ServiceTier | None:
     if value == ServiceTier.FLEX.value:
         return ServiceTier.FLEX
     raise ValueError(f"{STAGE3_SERVICE_TIER_ENV}={value!r}; expected flex or standard")
+
+
+@dataclass(frozen=True)
+class Stage3FlexOptions:
+    retries: int = 0
+    pause_s: float = 1800.0
+
+
+STAGE3_FLEX_DEFAULTS = Stage3FlexOptions()
+STAGE3_FLEX_MAX_RETRIES = 10
+
+
+def stage3_flex_options() -> Stage3FlexOptions:
+    """STAGE3_FLEX_RETRIES (Flex retries per analysis after a 503) and STAGE3_FLEX_PAUSE_S (breaker pause)."""
+    retries = _env(STAGE3_FLEX_RETRIES_ENV) or "0"
+    if not retries.isdecimal() or int(retries) > STAGE3_FLEX_MAX_RETRIES:
+        raise ValueError(
+            f"{STAGE3_FLEX_RETRIES_ENV}={retries!r}; expected a whole number from 0 to {STAGE3_FLEX_MAX_RETRIES}"
+        )
+    return Stage3FlexOptions(
+        retries=int(retries), pause_s=_env_seconds(STAGE3_FLEX_PAUSE_S_ENV, STAGE3_FLEX_DEFAULTS.pause_s)
+    )
 
 
 def stage3_prefetch_sources() -> bool:

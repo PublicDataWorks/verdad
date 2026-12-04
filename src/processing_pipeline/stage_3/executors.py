@@ -2,8 +2,10 @@ import asyncio
 import json
 import time
 from collections import Counter
+from http import HTTPStatus
 
 from google import genai
+from google.genai import errors
 from google.genai.types import (
     AutomaticFunctionCallingConfig,
     Content,
@@ -22,7 +24,13 @@ from google.genai.types import (
 from pydantic import ValidationError
 
 from processing_pipeline.gemini_retry import FLEX_HTTP_OPTIONS, is_transient
-from processing_pipeline.model_config import ModelName, stage3_restructure_model, thinking_config
+from processing_pipeline.model_config import (
+    STAGE3_FLEX_DEFAULTS,
+    ModelName,
+    Stage3FlexOptions,
+    stage3_restructure_model,
+    thinking_config,
+)
 from processing_pipeline.processing_utils import USAGE_FIELDS, get_safety_settings, usage_metadata_to_dict
 from processing_pipeline.kb_sources import parse_iso_date, url_key
 from processing_pipeline.stage_3.models import (
@@ -63,10 +71,9 @@ PREFETCHED_SOURCES_HEADER = (
 
 
 class FlexBreaker:
-    """Process-wide: after MAX_DROPS Flex drops in a row, send analyses on standard for PAUSE_S."""
+    """Process-wide: after MAX_DROPS Flex drops in a row, send analyses on standard for pause_s."""
 
     MAX_DROPS = 3
-    PAUSE_S = 1800
 
     def __init__(self):
         self.drops = 0
@@ -75,18 +82,25 @@ class FlexBreaker:
     def allows(self) -> bool:
         return time.monotonic() >= self.paused_until
 
-    def record(self, dropped: bool) -> None:
+    def record(self, dropped: bool, pause_s: float = STAGE3_FLEX_DEFAULTS.pause_s) -> None:
         if not dropped:
             self.drops = 0
             return
         self.drops += 1
         if self.drops >= self.MAX_DROPS:
-            print(f"Flex dropped {self.drops} calls in a row; using the standard tier for {self.PAUSE_S} s")
-            self.paused_until = time.monotonic() + self.PAUSE_S
+            print(f"Flex dropped {self.drops} calls in a row; using the standard tier for {pause_s:g} s")
+            self.paused_until = time.monotonic() + pause_s
             self.drops = 0
 
 
 FLEX_BREAKER = FlexBreaker()
+FLEX_RETRY_DELAY_S = 15
+FLEX_RETRY_MAX_DELAY_S = 120
+
+
+def flex_at_capacity(e: Exception) -> bool:
+    # Only a 503 earns a Flex retry: refused in about 10 s and not billed.
+    return isinstance(e, errors.APIError) and e.code == HTTPStatus.SERVICE_UNAVAILABLE
 
 
 def offered_tools() -> dict:
@@ -153,6 +167,7 @@ class Stage3Executor:
         prompt_version: dict,
         service_tier: ServiceTier | None = None,
         prefetched_sources: list[dict] | None = None,
+        flex: Stage3FlexOptions = STAGE3_FLEX_DEFAULTS,
     ):
         """
         Main execution method for Stage 3 analysis.
@@ -211,6 +226,7 @@ class Stage3Executor:
                 service_tier=service_tier,
                 prefetched_sources=prefetched_sources,
                 usage=usage,
+                flex=flex,
             )
 
             # Validate with Pydantic, fall back to schema restructuring
@@ -274,6 +290,7 @@ class Stage3Executor:
         service_tier: ServiceTier | None = None,
         prefetched_sources: list[dict] | None = None,
         usage: dict | None = None,
+        flex: Stage3FlexOptions = STAGE3_FLEX_DEFAULTS,
     ):
         """
         Analyze using the GenAI SDK with web search tools.
@@ -291,7 +308,7 @@ class Stage3Executor:
         Returns:
             tuple: (analysis_text, thought_summaries, usage, observed) where usage is the token
             accounting summed over every model turn as a plain dict (see ``usage_metadata_to_dict``), plus
-            ``turns`` (the counts and a Flex flag per turn) and
+            ``turns`` (the counts, a Flex flag and the Flex tries per turn) and
             ``flex_turns``/``flex_drops`` when ``service_tier`` asked for Flex, and
             observed is an ``ObservedToolOutput`` with the ``url_key`` of every URL the tools returned and
             the publication dates the search tool reported for them (see ``__call_tool``)
@@ -340,34 +357,43 @@ class Stage3Executor:
             # Shown to the model, so the evidence gate counts them like URLs a tool returned.
             observed.urls.update(filter(None, (url_key(source["url"]) for source in prefetched_sources)))
         called: set[str] = set()
+        flex_retries_left = flex.retries
         for turn in range(MAX_MODEL_TURNS):
             if turn == MAX_MODEL_TURNS - 1:
                 print(f"Turn budget of {MAX_MODEL_TURNS} reached; asking for the final answer with tools off")
                 config = config.model_copy(update={"tool_config": NO_TOOLS})
                 contents[-1].parts.append(Part.from_text(text=FINAL_TURN_NOTICE))
-            try:
-                response = await gemini_client.aio.models.generate_content(
-                    model=model_name, contents=contents, config=config
-                )
+            flex_tries = 0
+            while True:
                 if config.service_tier:
-                    usage["flex_turns"] += 1
-                    FLEX_BREAKER.record(dropped=False)
-            except Exception as e:
-                # is_transient also counts ValueError, which here is our bug or the SDK's, not a Flex drop.
-                if not config.service_tier or isinstance(e, ValueError) or not is_transient(e):
-                    raise
-                # Flex is best-effort; one drop moves the rest of this analysis to standard so it can't stall.
-                print(f"Flex call dropped ({type(e).__name__}: {e}); continuing on the standard tier")
-                usage["flex_drops"] += 1
-                FLEX_BREAKER.record(dropped=True)
-                config = config.model_copy(update={"service_tier": None, "http_options": None})
-                response = await gemini_client.aio.models.generate_content(
-                    model=model_name, contents=contents, config=config
-                )
+                    flex_tries += 1
+                try:
+                    response = await gemini_client.aio.models.generate_content(
+                        model=model_name, contents=contents, config=config
+                    )
+                    break
+                except Exception as e:
+                    # is_transient also counts ValueError, which here is our bug or the SDK's, not a Flex drop.
+                    if not config.service_tier or isinstance(e, ValueError) or not is_transient(e):
+                        raise
+                    if flex_retries_left and flex_at_capacity(e):
+                        flex_retries_left -= 1
+                        delay = min(FLEX_RETRY_DELAY_S * 2 ** (flex_tries - 1), FLEX_RETRY_MAX_DELAY_S)
+                        print(f"Flex at capacity; retrying in {delay} s ({flex_retries_left} retries left)")
+                        await asyncio.sleep(delay)
+                        continue
+                    # Flex is best-effort; one drop moves the rest of this analysis to standard so it can't stall.
+                    print(f"Flex call dropped ({type(e).__name__}: {e}); continuing on the standard tier")
+                    usage["flex_drops"] += 1
+                    FLEX_BREAKER.record(dropped=True, pause_s=flex.pause_s)
+                    config = config.model_copy(update={"service_tier": None, "http_options": None})
+            if config.service_tier:
+                usage["flex_turns"] += 1
+                FLEX_BREAKER.record(dropped=False)
             turn_usage = usage_metadata_to_dict(response.usage_metadata)
             for field, count in turn_usage.items():
                 usage[field] += count
-            usage["turns"].append(turn_usage | {"flex": bool(config.service_tier)})
+            usage["turns"].append(turn_usage | {"flex": bool(config.service_tier), "flex_tries": flex_tries})
             function_calls = cls.__function_calls(response)
             if not function_calls:
                 break

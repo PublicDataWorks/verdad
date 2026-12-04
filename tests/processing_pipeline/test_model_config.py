@@ -308,6 +308,29 @@ class TestStage3ServiceTier:
         assert mc.stage1_flow_options().detection_passes is mc.DetectionPasses.TWO
 
 
+class TestStage3FlexOptions:
+    def test_unset_is_no_retry_and_a_30_minute_pause(self, monkeypatch):
+        monkeypatch.delenv("STAGE3_FLEX_RETRIES", raising=False)
+        monkeypatch.delenv("STAGE3_FLEX_PAUSE_S", raising=False)
+        assert mc.stage3_flex_options() == mc.Stage3FlexOptions(retries=0, pause_s=1800.0)
+
+    def test_values_from_the_env(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_FLEX_RETRIES", "3")
+        monkeypatch.setenv("STAGE3_FLEX_PAUSE_S", "300")
+        assert mc.stage3_flex_options() == mc.Stage3FlexOptions(retries=3, pause_s=300.0)
+
+    @pytest.mark.parametrize("value", ["-1", "1.5", "many", "²", "11"])
+    def test_bad_retries_raise(self, monkeypatch, value):
+        monkeypatch.setenv("STAGE3_FLEX_RETRIES", value)
+        with pytest.raises(ValueError, match=f"STAGE3_FLEX_RETRIES='{value}'"):
+            mc.stage3_flex_options()
+
+    def test_bad_pause_raises(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_FLEX_PAUSE_S", "soon")
+        with pytest.raises(ValueError, match="STAGE3_FLEX_PAUSE_S='soon'"):
+            mc.stage3_flex_options()
+
+
 class TestStage1FileWorkers:
     def test_default_is_one_file_at_a_time(self, monkeypatch):
         monkeypatch.delenv("STAGE1_FILE_WORKERS", raising=False)
