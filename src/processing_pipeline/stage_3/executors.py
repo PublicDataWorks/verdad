@@ -33,6 +33,7 @@ from processing_pipeline.model_config import (
 )
 from processing_pipeline.processing_utils import USAGE_FIELDS, get_safety_settings, usage_metadata_to_dict
 from processing_pipeline.kb_sources import parse_iso_date, url_key
+from processing_pipeline.stage_3 import prompt_cache
 from processing_pipeline.stage_3.models import (
     Stage3Output,
     apply_evidence_caps,
@@ -168,6 +169,7 @@ class Stage3Executor:
         service_tier: ServiceTier | None = None,
         prefetched_sources: list[dict] | None = None,
         flex: Stage3FlexOptions = STAGE3_FLEX_DEFAULTS,
+        cache_prompt: bool = False,
     ):
         """
         Main execution method for Stage 3 analysis.
@@ -181,6 +183,7 @@ class Stage3Executor:
             audio_file: Path to the audio file
             metadata: Metadata dictionary for the audio clip
             prompt_version: The prompt version to use for analysis
+            cache_prompt: read the fixed prompt from the shared explicit cache on the first model call (VER-493)
 
         Returns:
             dict: Structured and validated analysis output
@@ -227,6 +230,7 @@ class Stage3Executor:
                 prefetched_sources=prefetched_sources,
                 usage=usage,
                 flex=flex,
+                fixed_prompt=prompt_version["user_prompt"] if cache_prompt else None,
             )
 
             # Validate with Pydantic, fall back to schema restructuring
@@ -291,6 +295,7 @@ class Stage3Executor:
         prefetched_sources: list[dict] | None = None,
         usage: dict | None = None,
         flex: Stage3FlexOptions = STAGE3_FLEX_DEFAULTS,
+        fixed_prompt: str | None = None,
     ):
         """
         Analyze using the GenAI SDK with web search tools.
@@ -304,6 +309,7 @@ class Stage3Executor:
 
         Args:
             usage: filled in place when given, so the caller keeps the counts if this raises
+            fixed_prompt: the start of ``user_prompt`` that the first call reads from ``prompt_cache``
 
         Returns:
             tuple: (analysis_text, thought_summaries, usage, observed) where usage is the token
@@ -349,11 +355,20 @@ class Stage3Executor:
             )
         ]
 
+        cache_name = None
+        if fixed_prompt:
+            # Its own message on every call: the first call's cache ends there, and later calls must repeat that prefix.
+            contents[0].parts[0] = Part.from_text(text=user_prompt.removeprefix(fixed_prompt))
+            contents.insert(0, Content(role="user", parts=[Part.from_text(text=fixed_prompt)]))
+            cache_name = prompt_cache.shared_cache(
+                gemini_client, model_name, system_instruction, fixed_prompt, config.tools
+            )
+
         response = None
         function_calls = []
         observed = ObservedToolOutput()
         if prefetched_sources:
-            contents[0].parts.append(Part.from_text(text=prefetched_sources_text(prefetched_sources)))
+            contents[-1].parts.append(Part.from_text(text=prefetched_sources_text(prefetched_sources)))
             # Shown to the model, so the evidence gate counts them like URLs a tool returned.
             observed.urls.update(filter(None, (url_key(source["url"]) for source in prefetched_sources)))
         called: set[str] = set()
@@ -367,12 +382,21 @@ class Stage3Executor:
             while True:
                 if config.service_tier:
                     flex_tries += 1
+                request = {"contents": contents, "config": config}
+                cached = bool(cache_name) and turn == 0
+                if cached:
+                    # The API rejects a system instruction or tools next to a cache that holds them.
+                    in_cache = {"cached_content": cache_name, "system_instruction": None, "tools": None}
+                    request = {"contents": contents[1:], "config": config.model_copy(update=in_cache)}
                 try:
-                    response = await gemini_client.aio.models.generate_content(
-                        model=model_name, contents=contents, config=config
-                    )
+                    response = await gemini_client.aio.models.generate_content(model=model_name, **request)
                     break
                 except Exception as e:
+                    if cached and isinstance(e, errors.ClientError) and not is_transient(e):
+                        print(f"Stage 3 prompt cache refused ({e}); redoing the call uncached")
+                        prompt_cache.forget(cache_name)
+                        cache_name = None
+                        continue
                     # is_transient also counts ValueError, which here is our bug or the SDK's, not a Flex drop.
                     if not config.service_tier or isinstance(e, ValueError) or not is_transient(e):
                         raise

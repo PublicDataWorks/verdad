@@ -19,6 +19,7 @@ from processing_pipeline.model_config import (
     stage3_flex_options,
     stage3_main_model,
     stage3_prefetch_sources,
+    stage3_prompt_cache,
     stage3_service_tier,
 )
 from processing_pipeline.stage_3.executors import Stage3Executor
@@ -242,9 +243,10 @@ async def analyze_snippet(gemini_client, audio_file, metadata, prompt_version: d
     # Read outside with_retries: a bad value raises ValueError, which it would retry as transient.
     service_tier = stage3_service_tier()
     flex = stage3_flex_options()
+    cache_prompt = stage3_prompt_cache()
     return await with_retries(
         lambda: analyze_with_fallback(
-            gemini_client, audio_file, metadata, prompt_version, service_tier, prefetched_sources, flex
+            gemini_client, audio_file, metadata, prompt_version, service_tier, prefetched_sources, flex, cache_prompt
         )
     )
 
@@ -257,6 +259,7 @@ async def analyze_with_fallback(
     service_tier=None,
     prefetched_sources=None,
     flex=STAGE3_FLEX_DEFAULTS,
+    cache_prompt=False,
 ):
     model = stage3_main_model()
 
@@ -271,6 +274,7 @@ async def analyze_with_fallback(
             service_tier=service_tier,
             prefetched_sources=prefetched_sources,
             flex=flex,
+            cache_prompt=cache_prompt,
         )
     except (errors.ServerError, errors.ClientError) as e:
         if e.code in [HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN]:

@@ -728,3 +728,161 @@ def test_tool_usage_counts_runs_and_the_cited_sources_each_search_tool_returned(
         "sources_by_tool": {"searxng_web_search": 2, "jina_web_search": 2},
     }
     assert executors.ObservedToolOutput().tool_usage(evidence) == {"calls": {}, "sources_by_tool": {}}
+
+
+FIXED = "the fixed prompt"
+DATA = "\n\n## Snippet Data\n\n- clip 1"
+
+
+@pytest.fixture(autouse=True)
+def no_known_prompt_cache(monkeypatch):
+    monkeypatch.setattr(executors.prompt_cache, "_CACHES", {})
+
+
+def cached_client(*turns):
+    client = fake_client(*turns)
+    client.caches.list.return_value = []
+    client.caches.create.return_value = SimpleNamespace(name="cachedContents/abc")
+    return client
+
+
+def run_cached(client, **kwargs):
+    return asyncio.run(
+        analyze(
+            gemini_client=client,
+            model_name=GeminiModel.GEMINI_3_8_FLASH,
+            uploaded_audio_file=uploaded_file(),
+            user_prompt=FIXED + DATA,
+            system_instruction="be careful",
+            fixed_prompt=FIXED,
+            **kwargs,
+        )
+    )
+
+
+def sent(client, call=0):
+    kwargs = client.aio.models.generate_content.await_args_list[call].kwargs
+    return kwargs["contents"], kwargs["config"]
+
+
+def caches_sent(client):
+    return [call.kwargs["config"].cached_content for call in client.aio.models.generate_content.await_args_list]
+
+
+def refused_cache():
+    return errors.ClientError(403, {"error": {"message": "CachedContent not found", "status": "PERMISSION_DENIED"}})
+
+
+def test_no_explicit_cache_by_default():
+    client = fake_client(model_turn(Part.from_text(text="done")))
+
+    run(client)
+
+    contents, config = sent(client)
+    assert config.cached_content is None
+    assert [part.text for content in contents for part in content.parts if part.text] == ["analyze this"]
+    client.caches.list.assert_not_called()
+
+
+def test_first_call_reads_tools_system_instruction_and_fixed_prompt_from_the_cache():
+    client = cached_client(model_turn(Part.from_text(text="done")))
+
+    text, _, _, _ = run_cached(client)
+
+    assert text == "done"
+    contents, config = sent(client)
+    assert (config.cached_content, config.system_instruction, config.tools) == ("cachedContents/abc", None, None)
+    (message,) = contents
+    data, audio = message.parts
+    assert data.text == DATA
+    assert audio.file_data.file_uri == "https://files.example/abc"
+
+
+def test_later_calls_send_the_fixed_prompt_inline_as_its_own_message():
+    client = cached_client(model_turn(tool_call("run", cmd="q")), model_turn(Part.from_text(text="done")))
+
+    run_cached(client)
+
+    contents, config = sent(client, 1)
+    assert config.cached_content is None
+    assert config.system_instruction == "be careful"
+    assert [part.text for part in contents[0].parts] == [FIXED]
+    assert contents[1].parts[0].text == DATA
+    assert contents[1].parts[1].file_data.file_uri == "https://files.example/abc"
+    assert contents[2].parts[0].function_call.name == "run"
+
+
+def test_the_cache_holds_what_later_calls_send_inline():
+    client = cached_client(model_turn(tool_call("run", cmd="q")), model_turn(Part.from_text(text="done")))
+
+    run_cached(client)
+
+    cache = client.caches.create.call_args.kwargs["config"]
+    contents, config = sent(client, 1)
+    assert client.caches.create.call_args.kwargs["model"] == GeminiModel.GEMINI_3_8_FLASH
+    assert (cache.system_instruction, cache.tools) == (config.system_instruction, config.tools)
+    assert cache.contents == [contents[0]]
+
+
+def test_prefetched_sources_follow_the_audio_in_the_cached_request():
+    client = cached_client(model_turn(Part.from_text(text="done")))
+
+    run_cached(client, prefetched_sources=PREFETCHED)
+
+    ((message,), _) = sent(client)
+    data, audio, sources = message.parts
+    assert data.text == DATA
+    assert audio.file_data.file_uri == "https://files.example/abc"
+    assert sources.text.startswith("## Pre-fetched search results\n\n")
+
+
+def test_unavailable_cache_sends_the_first_call_inline():
+    client = cached_client(model_turn(Part.from_text(text="done")))
+    client.caches.list.side_effect = RuntimeError("boom")
+
+    text, _, _, _ = run_cached(client)
+
+    assert text == "done"
+    contents, config = sent(client)
+    assert (config.cached_content, config.system_instruction) == (None, "be careful")
+    assert [content.parts[0].text for content in contents] == [FIXED, DATA]
+
+
+def test_refused_cache_redoes_the_first_call_inline_and_is_not_sent_again():
+    client = cached_client(refused_cache(), model_turn(Part.from_text(text="done")), model_turn(Part.from_text(text="done")))
+
+    text, _, usage, _ = run_cached(client)
+    run_cached(client)
+
+    assert text == "done"
+    assert caches_sent(client) == ["cachedContents/abc", None, None]
+    assert [content.parts[0].text for content in sent(client, 1)[0]] == [FIXED, DATA]
+    assert len(usage["turns"]) == 1
+    assert client.caches.list.call_count == 1
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        errors.ClientError(429, {"error": {"message": "slow down", "status": "RESOURCE_EXHAUSTED"}}),
+        errors.ServerError(500, {"error": {"message": "oops", "status": "INTERNAL"}}),
+    ],
+)
+def test_transient_error_on_the_cached_call_is_raised_and_keeps_the_cache(error):
+    client = cached_client(error, model_turn(Part.from_text(text="done")))
+
+    with pytest.raises(errors.APIError):
+        run_cached(client)
+    run_cached(client)
+
+    assert caches_sent(client) == ["cachedContents/abc", "cachedContents/abc"]
+
+
+def test_flex_retry_and_drop_keep_the_cache(flex_sleep):
+    rate_limited = errors.ClientError(429, {"error": {"message": "slow down", "status": "RESOURCE_EXHAUSTED"}})
+    client = cached_client(at_capacity(), rate_limited, model_turn(Part.from_text(text="done")))
+
+    run_cached(client, service_tier=ServiceTier.FLEX, flex=Stage3FlexOptions(retries=1))
+
+    assert tiers(client) == [ServiceTier.FLEX, ServiceTier.FLEX, None]
+    assert caches_sent(client) == ["cachedContents/abc"] * 3

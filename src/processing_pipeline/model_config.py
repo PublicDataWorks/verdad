@@ -78,6 +78,7 @@ STAGE3_SERVICE_TIER_ENV = "STAGE3_SERVICE_TIER"
 STAGE3_FLEX_RETRIES_ENV = "STAGE3_FLEX_RETRIES"
 STAGE3_FLEX_PAUSE_S_ENV = "STAGE3_FLEX_PAUSE_S"
 STAGE3_PREFETCH_SOURCES_ENV = "STAGE3_PREFETCH_SOURCES"
+STAGE3_PROMPT_CACHE_ENV = "STAGE3_PROMPT_CACHE"
 
 # Stage 4. Researchers stay on Flash: Pro invented citations several times more often (VER-391, PR #122)
 STAGE4_RESEARCHER = ModelSetting("STAGE4_RESEARCHER_MODEL", GeminiModel.GEMINI_3_8_FLASH)
@@ -316,6 +317,11 @@ def stage3_flex_options() -> Stage3FlexOptions:
 def stage3_prefetch_sources() -> bool:
     """STAGE3_PREFETCH_SOURCES: hand each analysis Parallel's web sources for the clip up front (VER-481)."""
     return _env_flag(STAGE3_PREFETCH_SOURCES_ENV)
+
+
+def stage3_prompt_cache() -> bool:
+    """STAGE3_PROMPT_CACHE: the first model call reads the fixed prompt from a shared explicit cache (VER-493)."""
+    return _env_flag(STAGE3_PROMPT_CACHE_ENV)
 
 
 def stage4_researcher_model() -> ModelName:
