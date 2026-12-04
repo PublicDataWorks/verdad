@@ -351,7 +351,9 @@ model id (spaces, a swallowed `# comment`) raises `ValueError` when the call run
 | `STAGE3_FALLBACK_MODEL` | Stage 3 analysis after any non-auth API error from the main model | `gemini-3.5-flash` | `snippets.analyzed_by` |
 | `STAGE3_RESTRUCTURE_MODEL` | Stage 3 JSON restructuring when the analysis fails validation | `gemini-3.8-flash` | not stored |
 | `STAGE3_REPEAT_DEDUP` | Stage 3 queue loop: a snippet whose Stage 1 excerpt matches a Processed original of the same station (trigram 0.85, within 7 days either way, same Stage 3 prompt version) gets that analysis copied instead of a Gemini call (VER-465). A Stage 3 prompt bump finds no sources for up to 7 days | `false` | `snippets.repeat_of` |
-| `STAGE3_SERVICE_TIER` | Stage 3 main-model analysis tier: `flex` is half price but slower (up to 15 min per call). Flex calls time out after 16 min instead of 10. A Flex 429/503/timeout redoes that turn on standard, and the rest of that analysis stays on standard; after 3 drops in a row the process skips Flex for 30 min. The fallback model always runs on standard (VER-476) | `standard` | `flex_turns`/`flex_drops` in `grounding_metadata.token_usage` |
+| `STAGE3_SERVICE_TIER` | Stage 3 main-model analysis tier: `flex` is half price but slower (up to 15 min per call). Flex calls time out after 16 min instead of 10. A Flex 429/503/timeout redoes that turn on standard (a 503 only once the `STAGE3_FLEX_RETRIES` budget is spent), and the rest of that analysis stays on standard; after 3 such turns in a row the process skips Flex for `STAGE3_FLEX_PAUSE_S`. The fallback model always runs on standard (VER-476) | `standard` | `flex_turns`/`flex_drops` in `grounding_metadata.token_usage` |
+| `STAGE3_FLEX_RETRIES` | Flex retries per analysis after a Flex 503 (at capacity), 0 to 10; once spent, the next refused turn goes to standard. Within a turn the wait is 15 s, then doubles, up to 120 s. A Flex 429 or timeout is never retried on Flex | `0` | `flex_tries` per turn in `grounding_metadata.token_usage.turns`; log line `Flex at capacity; retrying` |
+| `STAGE3_FLEX_PAUSE_S` | Seconds a process skips Flex after 3 Flex turns in a row went to standard | `1800` | log line `Flex dropped 3 calls in a row` |
 | `STAGE3_PREFETCH_SOURCES` | Stage 3: one Parallel Decisions call per clip (the Stage 1 explanation as input, 0.001 USD) before the analysis; its cited sources (title, URL, excerpts) follow the audio in the first request and count as tool-returned URLs for the evidence gate. The web tools stay on. Needs the `PARALLEL_API_KEY` secret; a failed or timed-out call (20 s) leaves the clip analyzed without sources (VER-481) | `false` | `grounding_metadata.prefetched_sources` (source count; absent when the clip had none) |
 | `STAGE4_RESEARCHER_MODEL` | Stage 4 `kb_researcher` and `web_researcher` | `gemini-3.8-flash` | not stored |
 | `STAGE4_REVIEWER_MODEL` | Stage 4 `analysis_reviewer` | `gemini-3.8-flash` | `snippets.reviewed_by` |
@@ -614,7 +616,7 @@ refuses the production project unless `--allow-production` is passed.
   in `previous_analysis` when that record has no `searches_performed`). A repeat carries a copy of its source's
   counts, so sum spend with `repeat_of IS NULL`. Failed attempts are not stored; they print
   `Stage 3 attempt failed; tokens used:` or `Stage 4 attempt failed; tokens used:`. A dropped Flex call leaves no
-  counts.
+  counts. Each turn also carries `flex_tries`, the Flex calls made for it (see `STAGE3_FLEX_RETRIES`).
 - **Stage 4 reviews carry a tool record and a citation check** (VER-391) in `snippets.grounding_metadata`:
   `stage_4_tool_record` lists every `searxng_web_search` / `web_url_read` call (query or URL, status, returned URLs;
   the record's `time_range` is null since VER-392 hid that argument from the Stage 4 searcher),
