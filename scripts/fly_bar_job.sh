@@ -22,6 +22,8 @@ for i in "${!args[@]}"; do
   esac
 done
 : "${run_id:?--run-id is required}"
+# The run id names the Machine: Fly allows one Machine per name, so two launches cannot both create one.
+[[ "$run_id" =~ ^[a-z0-9][a-z0-9-]*$ ]] || { echo "error: --run-id takes lowercase letters, digits and hyphens, not '$run_id'" >&2; exit 1; }
 
 if [ -n "${DRY_RUN:-}" ]; then
   image="<image of $SOURCE_GROUP>"
@@ -51,7 +53,7 @@ export PYTHONPATH=.:src PYTHONUNBUFFERED=1
 exec python src/scripts/stage3_bar.py follow "$@" --store r2'
 
 # No --rm: a stopped Machine keeps its exit code and `fly machine start` resumes the run.
-cmd=(fly machine run "$image" -a "$FLY_APP" -r "$region" --detach --restart no
+cmd=(fly machine run "$image" -a "$FLY_APP" -r "$region" --name "bar-$run_id" --detach --restart no
   --vm-cpu-kind shared --vm-cpus 2 --vm-memory 4096 --metadata "bar_job=$run_id"
   -e "VERDAD_SHA=$SHA" -e "GITHUB_REPOSITORY=$GITHUB_REPOSITORY"
   --entrypoint bash -- -c "$bootstrap" bar "${args[@]}")
