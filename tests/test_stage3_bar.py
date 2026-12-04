@@ -342,6 +342,13 @@ def test_run_row_carries_scores_status_gate_usage_and_cost(stage3, tmp_path):
     assert base["response"]["title"] == both("t") and base["tool_calls"] == [] and base["seconds"] >= 0
 
 
+def test_run_cost_prices_cached_input_tokens_at_a_tenth(stage3, tmp_path):
+    usage = {"prompt_token_count": 1_000_000, "cached_content_token_count": 400_000, "turns": [{}]}
+    stage3.results[("pv2", 0)] = analysis(usage=usage)
+    rows, _ = run_clip(tmp_path, runs=1)
+    assert rows[2]["cost_usd"] == pytest.approx(0.6 * 0.75 + 0.4 * 0.075)
+
+
 def test_run_row_flags_a_response_the_production_schema_rejects(stage3, tmp_path):
     broken = valid_response()
     del broken["translation"]

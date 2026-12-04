@@ -61,6 +61,7 @@ REQUIRED_ENV = (*EVAL_REQUIRED_ENV, "PARALLEL_API_KEY")
 REFUSED, ENDED_EARLY = 2, 3
 STORE_RETRY_S = (30, 120, 300)
 PROMPT_FIELDS = ("system_instruction", "user_prompt", "output_schema")
+CACHED_INPUT_SHARE = 0.1
 
 
 def pick_weight(snippet_id: str, prod_overall: float) -> int:
@@ -172,6 +173,13 @@ def _schema_ok(response: dict) -> bool:
     return True
 
 
+def _cost(usage: dict, model: str, now: datetime) -> float | None:
+    # estimate_cost bills cached input tokens in full; Gemini bills them at CACHED_INPUT_SHARE of the input price.
+    full = estimate_cost(usage, model, now.date())
+    cached = estimate_cost({"prompt_token_count": usage.get("cached_content_token_count", 0)}, model, now.date())
+    return None if full is None else full - cached * (1 - CACHED_INPUT_SHARE)
+
+
 def _scored(result: dict, now: datetime) -> dict:
     response = result["response"]
     grounding = json.loads(result["grounding_metadata"])
@@ -189,7 +197,7 @@ def _scored(result: dict, now: datetime) -> dict:
         "schema_ok": _schema_ok(response),
         "analyzed_by": result["analyzed_by"],
         "usage": usage,
-        "cost_usd": estimate_cost(usage, result["analyzed_by"], now.date()),
+        "cost_usd": _cost(usage, result["analyzed_by"], now),
         "response": response,
         "grounding": grounding,
     }
