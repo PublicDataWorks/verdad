@@ -452,6 +452,7 @@ def render(header: dict, rows: list[dict]) -> str:
         return "\n".join(lines + ["no data: the run has no clip with a candidate arm.", ""])
     by_weight = Counter(row["weight"] for row in clips)
     outage_clips = sum(1 for row in clips if row.get("outage"))
+    engines_down = header.get("engines_down", {})
     lines += [
         f"- Started: {header.get('started_at', '')} | git sha: {header.get('git_sha', '')}",
         "- Arms (prompt hash): "
@@ -464,6 +465,8 @@ def render(header: dict, rows: list[dict]) -> str:
         f"(VOID above {rule['outage_limit']:.0%})",
         f"- Rounds paused by a search outage: {header.get('rounds_paused', 0)} of {header.get('rounds', 0)} "
         "health readings",
+        f"- Engines unresponsive, of {header.get('rounds', 0)} health readings: "
+        + (", ".join(f"{name} {n}" for name, n in sorted(engines_down.items(), key=lambda e: -e[1])) or "none"),
         f"- Clips with an empty pre-fetch: {sum(1 for row in clips if row.get('prefetched') == 0)} of {len(clips)}",
         "- Shares are weighted by clip weight and paired by clip; a failed run counts as below both lines.",
         "",

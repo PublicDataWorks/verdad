@@ -398,3 +398,10 @@ def test_render_counts_the_paused_rounds():
     rows = rows_for(steady_clips(b2=lambda i, high: [87, 87] if high else [50, 50]))
     text = r.render(HEADER | {"rounds": 192, "rounds_paused": 3}, rows)
     assert "Rounds paused by a search outage: 3 of 192 health readings" in text
+
+
+def test_render_names_the_engines_that_were_unresponsive():
+    rows = rows_for(steady_clips(b2=lambda i, high: [87, 87] if high else [50, 50]))
+    text = r.render(HEADER | {"rounds": 192, "engines_down": {"brave": 12, "google": 190}}, rows)
+    assert "Engines unresponsive, of 192 health readings: google 190, brave 12" in text
+    assert "Engines unresponsive, of 0 health readings: none" in r.render(HEADER, rows)

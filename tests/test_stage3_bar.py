@@ -689,7 +689,7 @@ def test_follow_writes_the_header_with_the_rules_before_the_first_clip(follower,
         "margin_feed": 2.5,
         "feed_line": review_threshold(stage3_main_model()),
         "runs": 1,
-        "pause_engines": ["google", "probe-failed"],
+        "pause_engines": ["probe-failed", "bing"],
         "poll_s": 900,
         "model": stage3_main_model(),
         "arms": header["arms"],
@@ -721,6 +721,9 @@ def test_follow_refuses_a_restart_under_other_arms_or_rules(follower):
     assert follower.run("--arm", "bb=active") == 2
     assert follower.run(*AA, "--runs", "3") == 2
     assert follower.run(*AA, "--margin-feed", "5") == 2
+    header = json.loads(follower.store.get("header.json"))
+    follower.store.put("header.json", json.dumps(header | {"pause_engines": ["google", "probe-failed"]}))
+    assert follower.run(*AA) == 2
     assert follower.ran == ["a"]
 
 
@@ -751,11 +754,11 @@ def test_follow_takes_weights_from_the_production_score(follower):
     assert weights == {f"clips/{low[0]}.jsonl": 2, "clips/high.jsonl": 1, f"clips/{low[1]}.jsonl": 2}
 
 
-def test_follow_pauses_while_search_is_down_and_the_report_marks_the_clips_around_it(follower):
+def test_follow_runs_through_other_engines_down_and_the_report_marks_the_clips_around_an_outage(follower):
     follower.feed = [polled("a"), polled("b") | {"at": after(900)}, polled("c") | {"at": after(3600)}]
     follower.health = [set(), {"google", "brave"}, {"probe-failed"}, {"brave"}, set(), {"probe-failed"}]
     assert follower.run(*AA, "--hours", "1.25") == 0
-    assert follower.poll_times == [NOW, after(2700), after(3600)], "no poll and no clip while search is down"
+    assert follower.poll_times == [NOW, after(900), after(2700), after(3600)], "an engine down is production's state"
     assert follower.ran == ["a", "b", "c"]
     readings = [json.loads(line) for line in follower.store.get("health.jsonl").splitlines()]
     assert readings == [
@@ -768,8 +771,19 @@ def test_follow_pauses_while_search_is_down_and_the_report_marks_the_clips_aroun
     ]
     header, rows = bar.load_run(follower.store)
     outage = {row["snippet_id"]: row["outage"] for row in rows if row["kind"] == "clip"}
-    assert outage == {"a": True, "b": False, "c": True}
-    assert (header["rounds_paused"], header["rounds"]) == (3, 6)
+    assert outage == {"a": False, "b": True, "c": True}
+    assert (header["rounds_paused"], header["rounds"]) == (2, 6)
+    assert header["engines_down"] == {"brave": 2, "google": 1}
+
+
+def test_follow_pauses_while_bing_does_not_answer(follower):
+    follower.feed = [polled("a")]
+    follower.health = [{"bing"}, {"bing news", "google"}]
+    assert follower.run(*AA, "--hours", "0.5") == 0
+    assert follower.poll_times == [after(900)], "bing carries production's searches: no kit load once it stops"
+    assert follower.ran == ["a"]
+    header, _ = bar.load_run(follower.store)
+    assert (header["rounds_paused"], header["rounds"]) == (1, 3)
 
 
 def test_follow_polls_every_poll_s_and_stops_after_hours(follower):
@@ -850,6 +864,17 @@ def test_follow_starts_no_clip_while_the_store_is_down_and_outlives_a_lost_clip(
     assert follower.run(*AA, "--hours", "1") == 0
     assert follower.poll_times[0] > NOW, "the first round could not store its reading, so it picked nothing"
     assert follower.ran == ["a", "b"] and follower.clip_files() == ["clips/b.jsonl"]
+
+
+def test_load_run_judges_a_run_by_the_pause_rule_it_was_started_with(follower):
+    follower.feed = [polled("a")]
+    follower.health = [{"google"}]
+    assert follower.run(*AA, "--hours", "0.25") == 0
+    header = json.loads(follower.store.get("header.json"))
+    follower.store.put("header.json", json.dumps(header | {"pause_engines": ["google", "probe-failed"]}))
+    header, rows = bar.load_run(follower.store)
+    assert header["rounds_paused"] == 1
+    assert [row["outage"] for row in rows if row["kind"] == "clip"] == [True]
 
 
 def test_load_run_slims_the_rows_and_keeps_the_store_whole(follower):

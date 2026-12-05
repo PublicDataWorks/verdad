@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -55,7 +56,8 @@ MAX_AGE_H, NEAR_COPY = 3.0, 0.85
 ANALYSED = (ProcessingStatus.PROCESSED, ProcessingStatus.READY_FOR_REVIEW, ProcessingStatus.REVIEWING)
 POLL_S, RUNS, MAX_IN_FLIGHT = 900, 2, 12
 HEALTH_QUERY, PROBE_TRIES, PROBE_PAUSE_S, PROBE_FAILED = "noticias", 3, 5, "probe-failed"
-PAUSE_ENGINES = ("google", PROBE_FAILED)
+# Production analyses with engines down too; bing is the one web engine that answers us, so the bar stops with it.
+PAUSE_ENGINES = (PROBE_FAILED, "bing")
 # Without the Parallel key every pre-fetch returns nothing, with no error.
 REQUIRED_ENV = (*EVAL_REQUIRED_ENV, "PARALLEL_API_KEY")
 REFUSED, ENDED_EARLY = 2, 3
@@ -604,7 +606,8 @@ def load_run(store) -> tuple[dict, list[dict]]:
     rows = [_slim(row) for key in store.keys("clips/") for row in _lines(store.get(key))]
     readings, engines = _lines(store.get("health.jsonl")), header.get("pause_engines", PAUSE_ENGINES)
     paused = sum(1 for reading in readings if set(reading["unresponsive"]) & set(engines))
-    header |= {"rounds": len(readings), "rounds_paused": paused}
+    down = Counter(engine for reading in readings for engine in reading["unresponsive"] if engine != PROBE_FAILED)
+    header |= {"rounds": len(readings), "rounds_paused": paused, "engines_down": dict(down)}
     return header, mark_outages(rows, readings, engines, 2 * header.get("poll_s", POLL_S))
 
 

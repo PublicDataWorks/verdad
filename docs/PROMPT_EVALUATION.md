@@ -127,9 +127,9 @@ on disk (`follow` then needs the Stage 3 environment, `STAGE3_PREFETCH_SOURCES=t
 `PARALLEL_API_KEY`; without them it refuses to start, exit code 2).
 
 A restart with the same run id resumes: clips already stored are never run again, `--hours` counts
-from the first start, and the stored header wins (other arms, prompts, runs or margins are refused;
-use a new run id). Never run two Machines on one run id: the launcher refuses a run id that
-already has one, so resume with `fly machine start <id>`.
+from the first start, and the stored header wins (other arms, prompts, runs, margins or pause rule
+are refused; use a new run id). Never run two Machines on one run id: the launcher refuses a run id
+that already has one, so resume with `fly machine start <id>`.
 
 Options of `follow`: `--hours` (48), `--runs` per arm and clip (2), `--max-in-flight` analyses (12),
 `--max-clips` (stop when the run holds that many), `--margin-high` (6.0), `--margin-feed` (2.5).
@@ -166,11 +166,15 @@ A 2-day run with two arms sees about ±13% of the 85+ volume and about ±32% of 
 cannot resolve smaller moves. Two arms on the same prompt can still end OPEN: read the noise lines
 (baseline run 1 against run 0) next to every result.
 
-SearXNG health is read every 15 minutes (`health.jsonl`). While `google` is unresponsive, or SearXNG
-does not answer three probes in a row, no clip starts. A clip is left out of the comparison when
-the reading before its start, a reading during it, or the first reading after its end (within 30
-minutes) shows the outage. A round whose reading cannot be stored starts no clip either. The report
-counts the readings that paused a round: a long outage marks few clips but loses those rounds'.
+SearXNG health is read every 15 minutes (`health.jsonl`). The bar runs in production's search state:
+Google often denies our egress IP for hours, production analyses clips through that, and so does the
+bar. The report names each unresponsive engine with its number of readings. No clip starts in two
+cases (`PAUSE_ENGINES`): SearXNG does not answer three probes in a row, or it lists `bing` as
+unresponsive. Bing is the one web-search engine that answers our egress (December 2026), so the bar
+adds no searches once it stops. A clip is left out of the comparison when the reading before its
+start, a reading during it, or the first reading after its end (within 30 minutes) shows one of the
+two. A round whose reading cannot be stored starts no clip either. The report counts the readings
+that paused a round: a long outage marks few clips but loses those rounds'.
 
 ### Cost
 
