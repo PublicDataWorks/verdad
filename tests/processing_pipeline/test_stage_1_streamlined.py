@@ -1,4 +1,5 @@
-"""Streamlined Stage 1: STAGE1_TRANSCRIBE_FIRST, STAGE1_DETECTION_PASSES and STAGE1_ANCHOR_TIMESTAMPS."""
+"""Streamlined Stage 1: STAGE1_TRANSCRIBE_FIRST, STAGE1_DETECTION_PASSES, STAGE1_ANCHOR_TIMESTAMPS and the
+STAGE1_SKIP_SHORT_TRANSCRIPTS gate."""
 
 import glob
 import os
@@ -18,6 +19,7 @@ from processing_pipeline.stage_1 import (
     redo_main_detection,
 )
 from processing_pipeline.stage_1.tasks import (
+    is_short_transcript,
     transcribe_audio_file_with_gemini_transcribe,
     transcribe_audio_file_with_open_models,
 )
@@ -80,13 +82,15 @@ def mock_tasks():
         }
 
 
-def run(supabase_client, gemini_client=None, openai_client=None, local_file="test.mp3", prompts=None):
+def run(
+    supabase_client, gemini_client=None, openai_client=None, local_file="test.mp3", prompts=None, audio_file=AUDIO_FILE
+):
     prompts = prompts or {}
     process_audio_file(
         supabase_client=supabase_client,
         gemini_client=gemini_client or Mock(),
         openai_client=openai_client or Mock(),
-        audio_file=AUDIO_FILE,
+        audio_file=audio_file,
         local_file=local_file,
         initial_transcription_prompt_version={**PROMPT_VERSION, "id": "pv-it"},
         initial_detection_prompt_version={**PROMPT_VERSION, "id": "pv-id", **prompts.get("initial", {})},
@@ -228,6 +232,110 @@ class TestOpenModels:
         assert len(gpu_threads) == 3
         assert len(set(gpu_threads)) == 1
         assert gpu_threads[0].startswith("gpu")
+
+
+FULL_FILE_BYTES = 14_400_757  # 30 min at 64 kbps
+
+
+class TestSkipShortTranscripts:
+    """STAGE1_SKIP_SHORT_TRANSCRIPTS (VER-495): no detection on a recording with almost no speech."""
+
+    @pytest.fixture
+    def open_models(self, monkeypatch):
+        monkeypatch.setenv("STAGE1_TRANSCRIPTION_METHOD", "open_model")
+        monkeypatch.setenv("STAGE1_TRANSCRIBE_FIRST", "true")
+        monkeypatch.setenv("STAGE1_DETECTION_PASSES", "one")
+        with patch(f"{TASKS}.transcribe_audio_file_with_open_models") as open_models:
+            yield open_models
+
+    @pytest.fixture
+    def skip_on(self, monkeypatch, open_models):
+        monkeypatch.setenv("STAGE1_SKIP_SHORT_TRANSCRIPTS", "true")
+        return open_models
+
+    def _run(self, open_models, chars, file_size=FULL_FILE_BYTES):
+        text = "a" * chars
+        open_models.return_value = TranscribeResult(
+            **{**TRANSCRIPT.__dict__, "text": text, "model": "faster-whisper-large-v3"}
+        )
+        supabase = Mock()
+        run(supabase, audio_file=AUDIO_FILE if file_size is None else {**AUDIO_FILE, "file_size": file_size})
+        return supabase, text
+
+    @pytest.mark.parametrize("file_size", [FULL_FILE_BYTES, None])
+    def test_off_by_default_detects_a_short_transcript(self, open_models, mock_tasks, file_size):
+        supabase, _ = self._run(open_models, chars=10, file_size=file_size)
+
+        mock_tasks["detect"].assert_called_once()
+        assert "skipped" not in supabase.insert_stage_1_llm_response.call_args.kwargs["detection_result"]
+
+    def test_short_transcript_is_marked_and_not_detected(self, skip_on, mock_tasks):
+        supabase, text = self._run(skip_on, chars=5_999)
+
+        mock_tasks["kb_context"].assert_not_called()
+        mock_tasks["initial_detection"].assert_not_called()
+        mock_tasks["detect"].assert_not_called()
+        supabase.insert_stage_1_llm_response.assert_called_once_with(
+            audio_file_id=1,
+            initial_transcription=text,
+            initial_detection_result=None,
+            transcriptor="faster-whisper-large-v3",
+            timestamped_transcription={
+                "timestamped_transcription": TRANSCRIPT.timestamped_transcription,
+                "words": WORDS,
+            },
+            detection_result={
+                "flagged_snippets": [],
+                "skipped": {
+                    "reason": "short_transcript",
+                    "transcript_chars": 5_999,
+                    "file_size": FULL_FILE_BYTES,
+                    "duration_s": 80.0,
+                },
+            },
+            status="Processed",
+            detection_prompt_version_id=None,
+            transcription_prompt_version_id=None,
+        )
+        supabase.set_audio_file_status.assert_called_once_with(1, ProcessingStatus.PROCESSED, None)
+
+    def test_two_passes_skip_initial_detection_too(self, skip_on, mock_tasks, monkeypatch):
+        monkeypatch.setenv("STAGE1_DETECTION_PASSES", "two")
+
+        supabase, _ = self._run(skip_on, chars=5_999)
+
+        mock_tasks["kb_context"].assert_not_called()
+        mock_tasks["initial_detection"].assert_not_called()
+        mock_tasks["detect"].assert_not_called()
+        assert supabase.insert_stage_1_llm_response.call_args.kwargs["detection_result"]["skipped"]
+
+    @pytest.mark.parametrize("chars, file_size", [(6_000, FULL_FILE_BYTES), (10, None)])
+    def test_long_transcript_or_unknown_size_is_detected(self, skip_on, mock_tasks, chars, file_size):
+        supabase, _ = self._run(skip_on, chars=chars, file_size=file_size)
+
+        mock_tasks["kb_context"].assert_called_once()
+        mock_tasks["detect"].assert_called_once()
+        assert "skipped" not in supabase.insert_stage_1_llm_response.call_args.kwargs["detection_result"]
+
+    @pytest.mark.parametrize(
+        "chars, file_size, short",
+        [
+            (5_999, FULL_FILE_BYTES, True),
+            (6_000, FULL_FILE_BYTES, False),
+            (2_999, 7_200_000, True),
+            (3_000, 7_200_000, False),
+            (5_000, 12_001_831, True),  # scales to 5,999.4
+            (5_000, 12_001_431, False),  # scales to 5,999.6
+            (0, FULL_FILE_BYTES, True),
+            (5_000, 99_999, True),  # tiny file, whatever it holds
+            (5_000, 100_000, False),  # at the size floor the scaled chars decide
+            (1_500, 420_000, False),  # short recording with dense speech
+            (10, None, False),  # no usable size: detect
+            (10, 0, False),
+        ],
+    )
+    def test_rule(self, chars, file_size, short):
+        assert is_short_transcript(chars, file_size) is short
 
 
 def test_transcribe_first_task_needs_a_client():
@@ -462,6 +570,17 @@ class TestFlowStart:
             patch("processing_pipeline.stage_1.flows.SupabaseClient") as supabase,
             patch("boto3.client") as boto,
             pytest.raises(ValueError, match="STAGE1_DETECTION_PASSES=one needs STAGE1_TRANSCRIBE_FIRST=true"),
+        ):
+            initial_disinformation_detection(audio_file_id=None, limit=1)
+        supabase.assert_not_called()
+        boto.assert_not_called()
+
+    def test_skip_short_transcripts_without_open_models_fails_before_any_client(self, env, monkeypatch):
+        monkeypatch.setenv("STAGE1_SKIP_SHORT_TRANSCRIPTS", "true")
+        with (
+            patch("processing_pipeline.stage_1.flows.SupabaseClient") as supabase,
+            patch("boto3.client") as boto,
+            pytest.raises(ValueError, match="STAGE1_SKIP_SHORT_TRANSCRIPTS=true needs"),
         ):
             initial_disinformation_detection(audio_file_id=None, limit=1)
         supabase.assert_not_called()
