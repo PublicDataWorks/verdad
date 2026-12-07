@@ -21,6 +21,12 @@ from src.scripts import stage3_bar_report as report
 NOW = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def unwrapped_fill(monkeypatch):
+    # install_recorder wraps it in place
+    monkeypatch.setattr(executors, "fill_text_from_context", executors.fill_text_from_context)
+
+
 def test_pick_weight_takes_every_high_clip_and_half_of_the_rest():
     ids = [str(uuid.UUID(int=i)) for i in range(200)]
     assert all(bar.pick_weight(i, 85) == 1 for i in ids)
@@ -342,10 +348,23 @@ def test_run_row_carries_scores_status_gate_usage_and_cost(stage3, tmp_path):
     assert base["response"]["title"] == both("t") and base["tool_calls"] == [] and base["seconds"] >= 0
 
 
-def test_run_row_tells_a_transcription_the_model_wrote_from_one_built_from_context(stage3, tmp_path):
-    stage3.results[("pv2", 0)] = analysis(valid_response() | {"transcription": "x x x"})
+def test_run_row_tells_a_transcription_the_model_wrote_from_one_the_pipeline_filled(stage3, tmp_path, fake_tools):
+    async def answered(response):
+        return analysis(executors.fill_text_from_context(response))
+
+    slim = {key: value for key, value in valid_response().items() if key != "transcription"}
+    stage3.results[("pv", 0)] = lambda order: answered(valid_response() | {"transcription": "x x x"})
+    stage3.results[("pv2", 0)] = lambda order: answered(slim)
+    bar.install_recorder()
     rows, _ = run_clip(tmp_path, runs=1)
-    assert rows[1]["own_text"] and not rows[2]["own_text"]
+    assert rows[1]["own_text"] is True and rows[2]["own_text"] is False
+    assert rows[1]["response"]["transcription"] == rows[2]["response"]["transcription"] == "x x x"
+
+
+def test_run_row_without_a_recorded_fill_has_no_own_text(stage3, tmp_path):
+    stage3.results[("pv2", 0)] = RuntimeError("boom")
+    rows, _ = run_clip(tmp_path, runs=1)
+    assert [row["own_text"] for row in rows[1:]] == [False, False]
 
 
 def test_run_cost_prices_cached_input_tokens_at_a_tenth(stage3, tmp_path):
@@ -503,9 +522,10 @@ def test_recorder_keeps_the_tool_declaration_the_model_sees(monkeypatch):
 
 def test_recorder_installs_once(fake_tools):
     bar.install_recorder()
-    wrapped = dict(executors.WEB_TOOLS)
+    wrapped, fill = dict(executors.WEB_TOOLS), executors.fill_text_from_context
     bar.install_recorder()
     assert executors.WEB_TOOLS == wrapped and wrapped["web_url_read"] is not fake_tools["web_url_read"]
+    assert executors.fill_text_from_context is fill
 
 
 def test_a_tool_call_outside_a_run_is_not_recorded(fake_tools):

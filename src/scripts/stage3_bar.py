@@ -41,7 +41,7 @@ from processing_pipeline.model_config import (  # noqa: E402
     stage3_prompt_cache,
 )
 from processing_pipeline.stage_3 import executors, tasks, web_tools  # noqa: E402
-from processing_pipeline.stage_3.models import Stage3Output, fill_text_from_context  # noqa: E402
+from processing_pipeline.stage_3.models import Stage3Output  # noqa: E402
 from processing_pipeline.supabase_utils import SupabaseClient  # noqa: E402
 from src.scripts.evaluate_prompt import REQUIRED_ENV as EVAL_REQUIRED_ENV  # noqa: E402
 from src.scripts.evaluate_prompt import (  # noqa: E402
@@ -137,6 +137,8 @@ class Arm:
 
 # The tool calls of the run in progress; every run is its own asyncio task, so each sees its own list.
 _TOOL_CALLS: ContextVar[list | None] = ContextVar("stage3_bar_tool_calls", default=None)
+# Per answer of the run in progress: it had a top-level transcription before the pipeline filled it.
+_OWN_TEXT: ContextVar[list | None] = ContextVar("stage3_bar_own_text", default=None)
 
 
 def _recorded(name, tool):
@@ -160,11 +162,26 @@ def _recorded(name, tool):
     return wrapper
 
 
+def _recorded_fill(fill):
+    @functools.wraps(fill)
+    def wrapper(output):
+        seen = _OWN_TEXT.get()
+        if seen is not None:
+            text = output.get("transcription")
+            seen.append(isinstance(text, str) and bool(text.strip()))
+        return fill(output)
+
+    wrapper.bar_recorded = True
+    return wrapper
+
+
 def install_recorder() -> None:
-    """Wrap Stage 3's web tools so each run keeps its tool calls with their full results."""
+    """Wrap Stage 3's web tools and its text fill so each run keeps its tool calls and who wrote the transcription."""
     for name, tool in list(executors.WEB_TOOLS.items()):
         if not getattr(tool, "bar_recorded", False):
             executors.WEB_TOOLS[name] = _recorded(name, tool)
+    if not getattr(executors.fill_text_from_context, "bar_recorded", False):
+        executors.fill_text_from_context = _recorded_fill(executors.fill_text_from_context)
 
 
 def _schema_ok(response: dict) -> bool:
@@ -173,12 +190,6 @@ def _schema_ok(response: dict) -> bool:
     except ValidationError:
         return False
     return True
-
-
-def _own_text(response: dict) -> bool:
-    """The model wrote a top-level transcription: it is not the text the pipeline builds from context."""
-    built = fill_text_from_context({"context": response.get("context")}).get("transcription")
-    return response.get("transcription") != built
 
 
 def _cost(usage: dict, model: str, now: datetime) -> float | None:
@@ -203,7 +214,6 @@ def _scored(result: dict, now: datetime) -> dict:
         "verification_status": scores.get("verification_status"),
         "gate_reasons": gate.get("reasons") or [],
         "schema_ok": _schema_ok(response),
-        "own_text": _own_text(response),
         "analyzed_by": result["analyzed_by"],
         "usage": usage,
         "cost_usd": _cost(usage, result["analyzed_by"], now),
@@ -219,7 +229,6 @@ FAILED = {
     "verification_status": None,
     "gate_reasons": [],
     "schema_ok": False,
-    "own_text": False,
     "analyzed_by": None,
     "usage": {},
     "cost_usd": None,
@@ -230,7 +239,9 @@ FAILED = {
 
 async def _run(arm: Arm, index: int, row: dict, gemini_client, audio: str, metadata: dict, sources, now: datetime):
     calls: list[dict] = []
+    own_text: list[bool] = []
     _TOOL_CALLS.set(calls)
+    _OWN_TEXT.set(own_text)
     attempts = 0
     cache_prompt = stage3_prompt_cache()
 
@@ -238,6 +249,7 @@ async def _run(arm: Arm, index: int, row: dict, gemini_client, audio: str, metad
         nonlocal attempts
         attempts += 1
         calls.clear()  # the row keeps the tool calls of the attempt that answered
+        own_text.clear()
         # Production's entry, standard tier: Flex would let the arms of a clip drift apart in time.
         return await tasks.analyze_with_fallback(
             gemini_client,
@@ -260,6 +272,7 @@ async def _run(arm: Arm, index: int, row: dict, gemini_client, audio: str, metad
         row
         | {"arm": arm.name, "run": index}
         | outcome
+        | {"own_text": bool(own_text) and own_text[-1]}
         | {"attempts": attempts, "seconds": round(time.monotonic() - started, 1), "tool_calls": calls}
     )
 
