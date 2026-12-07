@@ -484,11 +484,12 @@ where a.recorded_at >= now() - interval '1 day';
 ```
 
 A skipped recording makes no snippet, so what the gate loses cannot be measured while it is on. To audit or reverse
-it: turn the flag off on the worker (environment, then restart the service), then run
+it: turn the flag off on every GPU worker (environment, then restart the service), then run
 `Stage 1: Undo Disinformation Detection` on the skipped recordings, about 100 ids per run (the ids travel in the
-request URL). Undo deletes every Stage 1 row of a recording, so pick only recordings whose every Stage 1 row is a
-skip row and that have no row in `snippets`. It resets the recordings to `New` before it deletes the rows, so check
-that the run completed: a failed delete leaves the skip row beside the new one.
+request URL). A worker that still has the flag on would skip a re-queued recording again. Undo deletes every Stage 1
+row of a recording, then sets the recording back to `New`, so pick only recordings whose every Stage 1 row is a
+skip row and that have no row in `snippets`. A failed run can leave recordings `Processed` with no Stage 1 row: run
+it again with the same ids.
 Each re-queued recording is transcribed again: 30 days of skips is about 24,600 recordings, about 10 days of one GPU
 worker.
 
