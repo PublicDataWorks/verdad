@@ -87,6 +87,110 @@ temporary directory and deleted after each snippet. It reuses the Stage 3 buildi
 inputs the model sees are exactly what production sends, including the breaking-news notice
 computed from the recording date and the web search tools.
 
+## The Stage 3 bar
+
+`src/scripts/stage3_bar.py` answers one question: does a Stage 3 change (a prompt set) decide like
+today's pipeline? It follows production for about 2 days. Every 15 minutes it takes the clips
+production has just finished (every clip scored 85+, every second clip below, none older than 3 h,
+no near-copy of a clip already taken) and runs the baseline (the active prompt) and each candidate
+on them at the same moment: production's entry (`analyze_with_fallback` inside `with_retries`),
+production's model and settings, one shared source pre-fetch per clip, 2 runs per arm, standard
+tier. It is read-only on Supabase and writes to R2 under `bar/<run id>/`.
+
+It is not the eval-set harness above, and that harness is not a bar. The CI evaluation on a prompt
+PR runs old clips without the source pre-fetch and counts a flag at 70: it shows whether a targeted
+fix works, not whether volumes at 85+ and at the feed line hold. The bar scores Stage 3 only: a
+change to what Stage 4 reads (transcription, context, translation, title, summary, explanation) is
+not judged by it.
+
+### Start, watch, resume, report
+
+Each run costs money on the paid Gemini key and raises the load on the shared SearXNG to 2-3 times
+production's. The commit must be on GitHub and must hold both the kit and the candidate prompts;
+the launcher takes its full 40-character sha, never a branch name.
+
+```bash
+# A/A: both arms on the active prompt (commissioning, noise measurement)
+scripts/fly_bar_job.sh <git sha> --run-id commission-1 --arm aa=active --hours 24
+# A candidate: the prompts/ folder of the commit against the active prompt
+scripts/fly_bar_job.sh <git sha> --run-id b2-1 --arm b2=prompts
+DRY_RUN=1 scripts/fly_bar_job.sh <git sha> --run-id t --arm aa=active   # print the command only
+
+PYTHONPATH=.:src python src/scripts/stage3_bar.py report --run-id b2-1 --store r2 --out bar-report.md
+```
+
+The launcher prints the Machine id with the commands to read its logs, start it again and destroy
+it. The Machine stops when the run ends and is not removed: destroy it after the report. A report
+can be written at any time during a run; with `--store r2` it needs the R2 and Supabase variables
+of the harness above. Locally, `--store <folder>` in place of `r2` keeps a run
+on disk (`follow` then needs the Stage 3 environment, `STAGE3_PREFETCH_SOURCES=true` and
+`PARALLEL_API_KEY`; without them it refuses to start, exit code 2).
+
+A restart with the same run id resumes: clips already stored are never run again, `--hours` counts
+from the first start, and the stored header wins (other arms, prompts, runs, margins or pause rule
+are refused; use a new run id). Never run two Machines on one run id: the launcher refuses a run id
+that already has one, so resume with `fly machine start <id>`.
+
+Options of `follow`: `--hours` (48), `--runs` per arm and clip (2), `--max-in-flight` analyses (12),
+`--max-clips` (stop when the run holds that many), `--margin-high` (6.0), `--margin-feed` (2.5).
+
+### What must not change during a run
+
+- The Machine runs the pipeline code of the commit it is given, not the code deployed on the workers.
+  Start a run only when the worker release is built from that commit's base on `main`; a merge that
+  is not deployed yet would make the kit baseline differ from production.
+- A tool or worker change (for example a User-Agent fix for page reads) lands before a run starts,
+  never during one: the kit baseline would stop matching production.
+- A Stage 3 prompt merge activates a new prompt (`prompts-deploy.yml`). The follower only takes
+  clips of the prompt that was active at its start, so it ends the run with exit code 3. Hold
+  Stage 3 prompt merges for the length of a run.
+
+### Verdicts
+
+The rules are written into `header.json` before the first clip and the report judges by them.
+Rates are shares of runs, paired by clip and weighted. A failed run counts as below both lines and
+as a failure; so does a run whose output the production schema rejects or that has no numeric
+score, since production could not store it. A clip where no run of either arm completed is left
+out. Intervals come from a bootstrap over clips.
+
+| Verdict | Meaning |
+|---|---|
+| VOID | The run cannot judge: the kit baseline's completed runs differ from production's own scores on the same clips at 85+ (98% interval excludes 0, or more than 6 points), or more than 10% of clips ran during a search outage. Fix and rerun. |
+| FAIL | The share at 85+ or at the feed line clearly moved (98% interval excludes 0), or the candidate fails more than 3 points more often, or its schema rejections are clearly up (98% interval of the difference in the share of answered runs the schema rejects lies above 0). |
+| PASS | No fail, and the 90% interval of both differences lies inside its margin. |
+| OPEN | Neither, or fewer than 100 clips (a short run proves nothing either way). Run 2 more days once; if still open, the owners decide with the numbers. |
+
+Margins are a product choice of the project owners, not a statistical one. Defaults until they set
+them: ±6 points on the share at 85+ and ±2.5 points at the feed line (`review_threshold`, 90 today).
+A 2-day run with two arms sees about ±13% of the 85+ volume and about ±32% of the feed volume; it
+cannot resolve smaller moves. Two arms on the same prompt can still end OPEN: read the noise lines
+(baseline run 1 against run 0) next to every result.
+
+SearXNG health is read every 15 minutes (`health.jsonl`). The bar runs in production's search state:
+Google often denies our egress IP for hours, production analyses clips through that, and so does the
+bar. The report names each unresponsive engine with its number of readings. No clip starts in two
+cases (`PAUSE_ENGINES`): SearXNG does not answer three probes in a row, or it lists `bing` as
+unresponsive. Bing is the one web-search engine that answers our egress (December 2026), so the bar
+adds no searches once it stops. A clip is left out of the comparison when the reading before its
+start, a reading during it, or the first reading after its end (within 30 minutes) shows one of the
+two. A round whose reading cannot be stored starts no clip either. The report counts the readings
+that paused a round: a long outage marks few clips but loses those rounds'.
+
+### Cost
+
+Two arms for 2 days are about 1,150 analyses, about 157 USD at the December 2026 list price, and
+double from 1 January 2027. A third arm adds half. A 5-clip check (`--max-clips 5`) is about 3 USD.
+
+### Store layout
+
+`header.json` (rules, arms with a hash of each prompt set, git sha), `health.jsonl` (one reading per
+line) and `clips/<snippet id>.jsonl`: one `clip` line (weight, production's Stage 3 score, recording
+time, station, language, pre-fetched source count, Stage 1 excerpt, git sha, start and end), then
+one `run` line per analysis
+(arm, run, ok or error, score after and before the evidence gate, verification status, gate
+reasons, schema check, attempts, seconds, tokens per turn, cost, the full answer, grounding, every
+tool call with its result).
+
 ## Eval-set format
 
 `prompts/eval/<name>.json`:
