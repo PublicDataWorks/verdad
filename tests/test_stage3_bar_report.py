@@ -326,6 +326,7 @@ def test_render_detail_lists_status_mix_gate_reasons_tools_cost_and_languages():
     assert "| Failed page reads per run | 1.50 | 1.50 |" in detail
     assert "| Cost per run (USD) | 0.100 | 0.200 |" in detail
     assert "| es | +0.0 |" in detail and "| ar | +0.0 |" in detail
+    assert "Language lines are a lead, not a verdict" in detail
     assert "| Mean score shift | +0.0 |" in detail
 
 

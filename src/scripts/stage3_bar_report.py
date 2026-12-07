@@ -440,7 +440,7 @@ def _arm_section(header, rows, arm):
             if got is None
             else f"| {language} | {got.diff:+.1f} | {_span(got.pass_interval)} | {got.clips} |"
         )
-    return lines + [""]
+    return lines + ["", "Language lines are a lead, not a verdict: with few clips they move by chance.", ""]
 
 
 def render(header: dict, rows: list[dict]) -> str:
