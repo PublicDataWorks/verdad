@@ -1,0 +1,11 @@
+{
+  "stage_3": {
+    "version": "2.0.0",
+    "description": "1.5.0 without emotional_tone, thought_summaries and the top-level transcription and translation (the whole text goes in context); bar candidate (VER-498)",
+    "files": {
+      "system_instruction": "a4/stage_3/system_instruction.md",
+      "user_prompt": "a4/stage_3/analysis_prompt.md",
+      "output_schema": "a4/stage_3/output_schema.json"
+    }
+  }
+}

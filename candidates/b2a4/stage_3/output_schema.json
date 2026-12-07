@@ -1,0 +1,386 @@
+{
+    "type": "object",
+    "required": [
+        "context",
+        "title",
+        "summary",
+        "explanation",
+        "disinformation_categories",
+        "keywords_detected",
+        "language",
+        "confidence_scores",
+        "political_leaning",
+        "verification_evidence"
+    ],
+    "properties": {
+        "is_convertible": {
+            "type": "boolean",
+            "description": "Indicates whether the provided text can be converted into a valid JSON object according to the given schema. Only use when asked to convert provided text into a valid JSON object."
+        },
+        "context": {
+            "type": "object",
+            "required": ["before", "before_en", "after", "after_en", "main", "main_en"],
+            "properties": {
+                "before": {
+                    "type": "string",
+                    "description": "Part of the audio clip transcription that precedes the snippet."
+                },
+                "before_en": {
+                    "type": "string",
+                    "description": "Translation of the `before` part into English."
+                },
+                "after": {
+                    "type": "string",
+                    "description": "Part of the audio clip transcription that follows the snippet."
+                },
+                "after_en": {
+                    "type": "string",
+                    "description": "Translation of the `after` part into English."
+                },
+                "main": {
+                    "type": "string",
+                    "description": "The transcription of the snippet itself."
+                },
+                "main_en": {
+                    "type": "string",
+                    "description": "Translation of the `main` part into English."
+                }
+            }
+        },
+        "title": {
+            "type": "object",
+            "required": ["spanish", "english"],
+            "properties": {
+                "spanish": {
+                    "type": "string",
+                    "description": "Title of the snippet in Spanish."
+                },
+                "english": {
+                    "type": "string",
+                    "description": "Title of the snippet in English."
+                }
+            },
+            "description": "Descriptive title of the snippet."
+        },
+        "summary": {
+            "type": "object",
+            "required": ["spanish", "english"],
+            "properties": {
+                "spanish": {
+                    "type": "string",
+                    "description": "Summary of the snippet in Spanish."
+                },
+                "english": {
+                    "type": "string",
+                    "description": "Summary of the snippet in English."
+                }
+            },
+            "description": "Objective summary of the snippet."
+        },
+        "explanation": {
+            "type": "object",
+            "required": ["spanish", "english"],
+            "properties": {
+                "spanish": {
+                    "type": "string",
+                    "description": "Explanation in Spanish."
+                },
+                "english": {
+                    "type": "string",
+                    "description": "Explanation in English."
+                }
+            },
+            "description": "Detailed explanation of the analysis findings, including why content is scored as disinformation or verified as accurate."
+        },
+        "disinformation_categories": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "required": ["spanish", "english"],
+                "properties": {
+                    "spanish": {
+                        "type": "string",
+                        "description": "Disinformation category in Spanish."
+                    },
+                    "english": {
+                        "type": "string",
+                        "description": "Disinformation category in English."
+                    }
+                }
+            },
+            "description": "Disinformation categories that the snippet belongs to."
+        },
+        "keywords_detected": {
+            "type": "array",
+            "items": {
+                "type": "string"
+            },
+            "description": "Specific words or phrases that triggered the flag, in original language."
+        },
+        "language": {
+            "type": "object",
+            "required": ["primary_language", "dialect", "register"],
+            "properties": {
+                "primary_language": {
+                    "type": "string",
+                    "description": "Primary language of the audio (e.g., Spanish, Arabic)."
+                },
+                "dialect": {
+                    "type": "string",
+                    "description": "Specific dialect or regional variation."
+                },
+                "register": {
+                    "type": "string",
+                    "description": "Language register (formal, informal, colloquial, slang)."
+                }
+            }
+        },
+        "confidence_scores": {
+            "type": "object",
+            "required": ["overall", "verification_status", "analysis", "categories"],
+            "properties": {
+                "overall": {
+                    "type": "integer",
+                    "description": "Overall confidence score of the analysis, ranging from 0 to 100."
+                },
+                "verification_status": {
+                    "type": "string",
+                    "enum": ["verified_false", "verified_true", "uncertain", "insufficient_evidence"],
+                    "description": "Overall verification status based on evidence quality. 'verified_false' requires contradictory evidence with URLs. 'insufficient_evidence' when no search results found."
+                },
+                "analysis": {
+                    "type": "object",
+                    "required": ["claims", "validation_checklist", "score_adjustments"],
+                    "properties": {
+                        "claims": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "required": ["quote", "evidence", "score", "event_date"],
+                                "properties": {
+                                    "quote": {
+                                        "type": "string",
+                                        "description": "Direct quote of the false or misleading claim"
+                                    },
+                                    "evidence": {
+                                        "type": "string",
+                                        "description": "Evidence demonstrating why the claim is false"
+                                    },
+                                    "score": {
+                                        "type": "integer",
+                                        "description": "Confidence score for this specific claim"
+                                    },
+                                    "event_date": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "description": "ISO date (YYYY-MM-DD) of the event the claim is about (when it allegedly happened), or null when the claim is not about a datable event."
+                                    }
+                                }
+                            }
+                        },
+                        "validation_checklist": {
+                            "type": "object",
+                            "required": [
+                                "specific_claims_quoted",
+                                "evidence_provided",
+                                "scoring_falsity",
+                                "defensible_to_factcheckers",
+                                "consistent_explanations",
+                                "uncertain_claims_scored_low"
+                            ],
+                            "properties": {
+                                "specific_claims_quoted": { "type": "boolean" },
+                                "evidence_provided": { "type": "boolean" },
+                                "scoring_falsity": { "type": "boolean" },
+                                "defensible_to_factcheckers": { "type": "boolean" },
+                                "consistent_explanations": { "type": "boolean" },
+                                "uncertain_claims_scored_low": { "type": "boolean" }
+                            }
+                        },
+                        "score_adjustments": {
+                            "type": "object",
+                            "required": ["initial_score", "final_score", "adjustment_reason"],
+                            "properties": {
+                                "initial_score": { "type": "integer" },
+                                "final_score": { "type": "integer" },
+                                "adjustment_reason": { "type": "string" }
+                            }
+                        }
+                    }
+                },
+                "categories": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "required": ["category", "score"],
+                        "properties": {
+                            "category": {
+                                "type": "string",
+                                "description": "Name of the disinformation category."
+                            },
+                            "score": {
+                                "type": "integer",
+                                "description": "Confidence score for this category, ranging from 0 to 100."
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "political_leaning": {
+            "type": "object",
+            "required": ["score", "evidence", "explanation"],
+            "properties": {
+                "score": {
+                    "type": "number",
+                    "description": "Political leaning score, ranging from -1.0 to 1.0."
+                },
+                "evidence": {
+                    "type": "object",
+                    "required": ["policy_positions", "arguments", "rhetoric", "sources", "solutions"],
+                    "properties": {
+                        "policy_positions": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Explicit policy positions stated"
+                        },
+                        "arguments": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Specific arguments made"
+                        },
+                        "rhetoric": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Key phrases and rhetoric used"
+                        },
+                        "sources": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Sources or authorities cited"
+                        },
+                        "solutions": {
+                            "type": "array",
+                            "items": { "type": "string" },
+                            "description": "Solutions proposed"
+                        }
+                    }
+                },
+                "explanation": {
+                    "type": "object",
+                    "required": ["spanish", "english", "score_adjustments"],
+                    "properties": {
+                        "spanish": { "type": "string" },
+                        "english": { "type": "string" },
+                        "score_adjustments": {
+                            "type": "object",
+                            "required": ["initial_score", "final_score", "reasoning"],
+                            "properties": {
+                                "initial_score": { "type": "number" },
+                                "final_score": { "type": "number" },
+                                "reasoning": { "type": "string" }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "verification_evidence": {
+            "type": "object",
+            "required": ["searches_performed", "verification_summary"],
+            "description": "Complete documentation of all web searches performed during fact-checking.",
+            "properties": {
+                "searches_performed": {
+                    "type": "array",
+                    "description": "Record of all web searches performed during fact-checking.",
+                    "items": {
+                        "type": "object",
+                        "required": ["query", "search_intent", "result_status", "results"],
+                        "properties": {
+                            "query": {
+                                "type": "string",
+                                "description": "The exact search query used."
+                            },
+                            "search_intent": {
+                                "type": "string",
+                                "description": "What claim or fact this search was attempting to verify."
+                            },
+                            "result_status": {
+                                "type": "string",
+                                "enum": ["results_found", "no_results", "results_inconclusive", "search_failed"],
+                                "description": "Whether the search returned actionable results. Use search_failed when the tool reported failed=true (error/timeout): a failed search is not evidence of anything."
+                            },
+                            "results": {
+                                "type": "array",
+                                "description": "Individual search results with full details.",
+                                "items": {
+                                    "type": "object",
+                                    "required": ["url", "source_name", "source_type", "publication_date", "title", "relevant_excerpt", "relevance_to_claim"],
+                                    "properties": {
+                                        "url": {
+                                            "type": "string",
+                                            "description": "Full URL of the source."
+                                        },
+                                        "source_name": {
+                                            "type": "string",
+                                            "description": "Name of the publication or website (e.g., Reuters, AP News, BBC)."
+                                        },
+                                        "source_type": {
+                                            "type": "string",
+                                            "enum": ["tier1_wire_service", "tier1_factchecker", "tier2_major_news", "tier3_regional_news", "official_source", "other"],
+                                            "description": "Classification of source reliability tier."
+                                        },
+                                        "publication_date": {
+                                            "type": "string",
+                                            "nullable": true,
+                                            "description": "Publication date in ISO 8601 format (YYYY-MM-DD), or null if not available."
+                                        },
+                                        "title": {
+                                            "type": "string",
+                                            "description": "Title or headline of the article/page."
+                                        },
+                                        "relevant_excerpt": {
+                                            "type": "string",
+                                            "description": "Direct quote from the source relevant to the claim (50-200 words). Do NOT paraphrase."
+                                        },
+                                        "relevance_to_claim": {
+                                            "type": "string",
+                                            "enum": ["supports_claim", "contradicts_claim", "provides_context", "inconclusive"],
+                                            "description": "How this result relates to the claim being verified."
+                                        },
+                                        "content_fetched": {
+                                            "type": "boolean",
+                                            "description": "Whether the full article content was fetched."
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "verification_summary": {
+                    "type": "object",
+                    "required": ["total_searches", "claims_contradicted", "claims_unverifiable", "key_findings"],
+                    "properties": {
+                        "total_searches": {
+                            "type": "integer",
+                            "description": "Total number of web searches performed."
+                        },
+                        "claims_contradicted": {
+                            "type": "integer",
+                            "description": "Number of claims found to be false or misleading based on search evidence."
+                        },
+                        "claims_unverifiable": {
+                            "type": "integer",
+                            "description": "Number of claims that could not be verified due to lack of information."
+                        },
+                        "key_findings": {
+                            "type": "string",
+                            "description": "Narrative summary of the most important verification findings."
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,11 @@
+{
+  "stage_3": {
+    "version": "2.0.0",
+    "description": "a4 with the inline JSON Schema written as a compact outline; bar candidate (VER-498)",
+    "files": {
+      "system_instruction": "b2a4/stage_3/system_instruction.md",
+      "user_prompt": "b2a4/stage_3/analysis_prompt.md",
+      "output_schema": "b2a4/stage_3/output_schema.json"
+    }
+  }
+}
