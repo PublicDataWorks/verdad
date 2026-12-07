@@ -227,6 +227,25 @@ class TestStage1FlowOptions:
         monkeypatch.setenv("STAGE1_ANCHOR_TIMESTAMPS", value)
         assert mc.stage1_anchor_timestamps() is expected
 
+    def test_skip_short_transcripts_is_off_by_default(self):
+        assert mc.stage1_flow_options().skip_short_transcripts is False
+
+    def test_skip_short_transcripts_with_open_models(self, monkeypatch):
+        monkeypatch.setenv("STAGE1_TRANSCRIPTION_METHOD", "open_model")
+        monkeypatch.setenv("STAGE1_TRANSCRIBE_FIRST", "true")
+        monkeypatch.setenv("STAGE1_SKIP_SHORT_TRANSCRIPTS", "true")
+        assert mc.stage1_flow_options().skip_short_transcripts is True
+
+    @pytest.mark.parametrize("method, transcribe_first", [("transcribe", "true"), ("segments", "false")])
+    def test_skip_short_transcripts_needs_open_models(self, monkeypatch, method, transcribe_first):
+        monkeypatch.setenv("STAGE1_TRANSCRIPTION_METHOD", method)
+        monkeypatch.setenv("STAGE1_TRANSCRIBE_FIRST", transcribe_first)
+        monkeypatch.setenv("STAGE1_SKIP_SHORT_TRANSCRIPTS", "true")
+        with pytest.raises(
+            ValueError, match="STAGE1_SKIP_SHORT_TRANSCRIPTS=true needs STAGE1_TRANSCRIPTION_METHOD=open_model"
+        ):
+            mc.stage1_flow_options()
+
     def test_stage3_repeat_dedup_is_off_by_default(self, monkeypatch):
         monkeypatch.delenv("STAGE3_REPEAT_DEDUP", raising=False)
         assert mc.stage3_repeat_dedup() is False

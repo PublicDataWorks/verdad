@@ -23,6 +23,11 @@ from processing_pipeline.model_config import (
     stage1_transcription_model,
 )
 from processing_pipeline.stage_1.anchor import anchor_flagged_snippets
+from processing_pipeline.stage_1.constants import (
+    SHORT_TRANSCRIPT_FULL_FILE_BYTES,
+    SHORT_TRANSCRIPT_MIN_CHARS,
+    SHORT_TRANSCRIPT_MIN_FILE_BYTES,
+)
 from processing_pipeline.stage_1.executors import (
     GeminiTimestampTranscriptionGenerator,
     Stage1Executor,
@@ -441,6 +446,15 @@ def process_audio_file(
         set_audio_file_status(supabase_client, audio_file["id"], ProcessingStatus.ERROR, str(e))
 
 
+def is_short_transcript(transcript_chars: int, file_size: int | None) -> bool:
+    """STAGE1_SKIP_SHORT_TRANSCRIPTS rule; a recording with no usable ``file_size`` is never short."""
+    if not file_size:
+        return False
+    if file_size < SHORT_TRANSCRIPT_MIN_FILE_BYTES:
+        return True
+    return round(transcript_chars * SHORT_TRANSCRIPT_FULL_FILE_BYTES / file_size) < SHORT_TRANSCRIPT_MIN_CHARS
+
+
 def _process_audio_file_transcribe_first(
     supabase_client: SupabaseClient,
     gemini_client: genai.Client | None,
@@ -460,6 +474,9 @@ def _process_audio_file_transcribe_first(
     the words are stored only on rows that ran main detection (as today: ``timestamped_transcription`` is None
     when nothing was flagged), which keeps unflagged rows small. ``transcription_prompt_version_id`` is None:
     Transcribe takes no prompt.
+
+    STAGE1_SKIP_SHORT_TRANSCRIPTS=true: a short transcript gets no KB retrieval and no detection. Its row is the
+    exception that stores the [MM:SS] transcript and the words without detection, under ``detection_result.skipped``.
     """
     if stage1_transcription_method() == TranscriptionMethod.OPEN_MODEL:
         transcript = transcribe_audio_file_with_open_models(audio_file=local_file)
@@ -472,6 +489,28 @@ def _process_audio_file_transcribe_first(
             model_name=transcriptor,
         )
     initial_transcription = transcript.text
+
+    if options.skip_short_transcripts and is_short_transcript(len(initial_transcription), audio_file.get("file_size")):
+        skipped = {
+            "reason": "short_transcript",
+            "transcript_chars": len(initial_transcription),
+            "file_size": audio_file["file_size"],
+            "duration_s": transcript.duration_s,
+        }
+        print(f"Short transcript, detection skipped for audio file {audio_file['id']}: {skipped}")
+        insert_stage_1_llm_response(
+            supabase_client=supabase_client,
+            audio_file_id=audio_file["id"],
+            initial_transcription=initial_transcription,
+            initial_detection_result=None,
+            transcriptor=transcriptor,
+            timestamped_transcription=transcript.to_storage(),
+            detection_result={"flagged_snippets": [], "skipped": skipped},
+            status="Processed",
+            detection_prompt_version_id=None,
+            transcription_prompt_version_id=None,
+        )
+        return
 
     kb_context = fetch_kb_context(supabase_client, openai_client, initial_transcription)
 

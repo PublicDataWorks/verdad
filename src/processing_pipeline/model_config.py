@@ -6,10 +6,11 @@ empty variable means the current production default. Values that are not ``Gemin
 plain strings so a new model can be tried before the enum learns about it. See docs/OPERATIONS.md, "Switching
 models".
 
-The Stage 1 flow-shape switches (STAGE1_TRANSCRIBE_FIRST, STAGE1_DETECTION_PASSES, STAGE1_ANCHOR_TIMESTAMPS) are
-read here too, because whether they are valid depends on STAGE1_TRANSCRIPTION_METHOD; ``stage1_flow_options()``
-reads and checks all of them at once. The Stage 2 clipping switches (STAGE2_USE_WORD_TIMES, STAGE2_CONTEXT_BEFORE_S,
-STAGE2_CONTEXT_AFTER_S) share the same flag parsing; ``stage2_clip_options()`` reads them.
+The Stage 1 flow-shape switches (STAGE1_TRANSCRIBE_FIRST, STAGE1_DETECTION_PASSES, STAGE1_ANCHOR_TIMESTAMPS,
+STAGE1_SKIP_SHORT_TRANSCRIPTS) are read here too, because whether they are valid depends on
+STAGE1_TRANSCRIPTION_METHOD; ``stage1_flow_options()`` reads and checks all of them at once. The Stage 2 clipping
+switches (STAGE2_USE_WORD_TIMES, STAGE2_CONTEXT_BEFORE_S, STAGE2_CONTEXT_AFTER_S) share the same flag parsing;
+``stage2_clip_options()`` reads them.
 """
 
 import math
@@ -61,6 +62,7 @@ STAGE1_TRANSCRIPTION_METHOD_ENV = "STAGE1_TRANSCRIPTION_METHOD"
 STAGE1_TRANSCRIBE_FIRST_ENV = "STAGE1_TRANSCRIBE_FIRST"
 STAGE1_DETECTION_PASSES_ENV = "STAGE1_DETECTION_PASSES"
 STAGE1_ANCHOR_TIMESTAMPS_ENV = "STAGE1_ANCHOR_TIMESTAMPS"
+STAGE1_SKIP_SHORT_TRANSCRIPTS_ENV = "STAGE1_SKIP_SHORT_TRANSCRIPTS"
 STAGE1_DETECTION_CACHE_ENV = "STAGE1_DETECTION_CACHE"
 STAGE1_FILE_WORKERS_ENV = "STAGE1_FILE_WORKERS"
 
@@ -150,6 +152,7 @@ class Stage1FlowOptions:
     transcribe_first: bool = False
     detection_passes: DetectionPasses = DetectionPasses.TWO
     anchor_timestamps: bool = False
+    skip_short_transcripts: bool = False
 
 
 def stage1_flow_options() -> Stage1FlowOptions:
@@ -160,6 +163,8 @@ def stage1_flow_options() -> Stage1FlowOptions:
     - STAGE1_DETECTION_PASSES=one: main detection only, on every recording. Needs STAGE1_TRANSCRIBE_FIRST=true,
       the only mode in which every recording has a timestamped transcript before detection.
     - STAGE1_ANCHOR_TIMESTAMPS=true: flagged snippet times from word timestamps where the recording has them.
+    - STAGE1_SKIP_SHORT_TRANSCRIPTS=true: no detection on a recording with almost no speech (VER-495). Needs
+      STAGE1_TRANSCRIPTION_METHOD=open_model, the only transcripts the cut was measured on.
     """
     transcribe_first = _env_flag(STAGE1_TRANSCRIBE_FIRST_ENV)
     if transcribe_first and stage1_transcription_method() == TranscriptionMethod.SEGMENTS:
@@ -186,10 +191,18 @@ def stage1_flow_options() -> Stage1FlowOptions:
             "reads the timestamped transcript, which only transcribe-first produces for every recording"
         )
 
+    skip_short_transcripts = _env_flag(STAGE1_SKIP_SHORT_TRANSCRIPTS_ENV)
+    if skip_short_transcripts and stage1_transcription_method() != TranscriptionMethod.OPEN_MODEL:
+        raise ValueError(
+            f"{STAGE1_SKIP_SHORT_TRANSCRIPTS_ENV}=true needs {STAGE1_TRANSCRIPTION_METHOD_ENV}=open_model: the cut "
+            "was measured on open-model transcripts"
+        )
+
     return Stage1FlowOptions(
         transcribe_first=transcribe_first,
         detection_passes=passes,
         anchor_timestamps=stage1_anchor_timestamps(),
+        skip_short_transcripts=skip_short_transcripts,
     )
 
 

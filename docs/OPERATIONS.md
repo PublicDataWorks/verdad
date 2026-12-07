@@ -345,6 +345,7 @@ model id (spaces, a swallowed `# comment`) raises `ValueError` when the call run
 | `STAGE1_ANCHOR_TIMESTAMPS` | Stage 1 main detection: flagged snippet times from word timestamps where the row has them | `false` | per snippet in `detection_result` |
 | `STAGE1_DETECTION_CACHE` | Stage 1 main detection: the system instruction and the fixed prompt text (everything above the knowledge-base block) sit in one Gemini explicit cache per worker process (1 h TTL, rebuilt 5 min before it ends) and bill at the cached rate; the call sends only the knowledge-base block, metadata and transcript. If the cache cannot be created or a call on it fails, detection runs uncached until the next rebuild. Needs detection prompt 3.2.0 or later and a model with explicit caching (VER-482) | `false` | `Detection token usage: prompt=… cached=…` in the run log |
 | `STAGE1_FILE_WORKERS` | Stage 1 recordings one run keeps in flight at once (GPU worker, see below) | `1` | not stored |
+| `STAGE1_SKIP_SHORT_TRANSCRIPTS` | Stage 1: no detection on a recording with almost no speech (needs `STAGE1_TRANSCRIPTION_METHOD=open_model`; GPU worker env only, see below) | `false` | `detection_result.skipped` on the skipped row |
 | `STAGE2_USE_WORD_TIMES` | Stage 2 clipping: cut snippets that carry `start_s`/`end_s` at millisecond precision around the words | `false` | `snippets.start_time`/`end_time`/`duration`/`recorded_at` |
 | `STAGE2_CONTEXT_BEFORE_S` / `STAGE2_CONTEXT_AFTER_S` | Stage 2 padding for the word-time cut, float seconds >= 0 | the flow's `context_before_seconds` / `context_after_seconds` (90 / 60 in `main.py`) | (the clip itself) |
 | `STAGE3_MAIN_MODEL` | Stage 3 analysis (tool loop); the review and feed line is 90 for `gemini-3.*`, 95 for any other model (VER-466) | `gemini-3.8-flash` | `snippets.analyzed_by` |
@@ -457,6 +458,40 @@ A run stops after 10,000 recordings, so it lasts until the next 6-hourly restart
 Hugging Face id `CohereLabs/cohere-transcribe-arabic-07-2026`, a gated repo: it needs `HF_TOKEN` from an account
 granted access). Without the GPU packages the run fails at start
 with "needs requirements-gpu.txt", before it claims a recording.
+
+**Skipping recordings with a short transcript** (`STAGE1_SKIP_SHORT_TRANSCRIPTS`, VER-495; off by default). About a
+third of recordings are music with almost no speech. With the flag on, a recording skips KB retrieval and detection
+(no Gemini call, no OpenAI embedding call) when its file is under 100,000 bytes, or when its plain transcript, scaled
+to a full recording, is under 6,000 characters: `round(chars * 14,400,757 / file_size) < 6,000` (14,400,757 bytes =
+30 min at 64 kbps; constants in `stage_1/constants.py`, rule in `is_short_transcript`). The scaling keeps a short
+recording with dense speech in detection; a row with no `file_size` is always detected. On 30 days of open-model
+transcripts (4 Nov to 4 Dec 2026, 73,844 recordings) the rule covered 33.4% of recordings, which had produced 14 of
+the 2,669 snippets with a confidence of 85 or more. The cut was measured on open-model transcripts only, so the flag
+with any other `STAGE1_TRANSCRIPTION_METHOD` fails the run at start with a `ValueError`. Set it in the GPU worker's
+environment only, never as a `processing-worker` Fly secret: the Fly Stage 1 process groups share those secrets, run
+another method, and would fail every run. Transcription is unchanged. A skipped recording ends `Processed`, and its
+Stage 1 row is `Processed` with both transcripts (the `[MM:SS]` one with its words),
+`detection_prompt_version_id` = null and `detection_result` = `{"flagged_snippets": [], "skipped": {"reason":
+"short_transcript", "transcript_chars", "file_size", "duration_s"}}`. So `detection_result is not null` no longer
+means detection ran; `detection_prompt_version_id is not null` does. Count the skips through
+`audio_files.recorded_at` (the Stage 1 table has no index on its dates):
+
+```sql
+select count(*) filter (where r.detection_result->'skipped'->>'reason' = 'short_transcript') as skipped,
+       count(*) as total
+from stage_1_llm_responses r join audio_files a on a.id = r.audio_file
+where a.recorded_at >= now() - interval '1 day';
+```
+
+A skipped recording makes no snippet, so what the gate loses cannot be measured while it is on. To audit or reverse
+it: turn the flag off on every GPU worker (environment, then restart the service), then run
+`Stage 1: Undo Disinformation Detection` on the skipped recordings, about 100 ids per run (the ids travel in the
+request URL). A worker that still has the flag on would skip a re-queued recording again. Undo deletes every Stage 1
+row of a recording, then sets the recording back to `New`, so pick only recordings whose every Stage 1 row is a
+skip row and that have no row in `snippets`. A failed run can leave recordings `Processed` with no Stage 1 row: run
+it again with the same ids.
+Each re-queued recording is transcribed again: 30 days of skips is about 24,600 recordings, about 10 days of one GPU
+worker.
 
 **Word-boundary clipping** (`STAGE2_USE_WORD_TIMES`, `STAGE2_CONTEXT_BEFORE_S`, `STAGE2_CONTEXT_AFTER_S`; off by
 default). Without it, Stage 2 cuts from the whole-second `start_time`/`end_time` even when Stage 1 anchored the
