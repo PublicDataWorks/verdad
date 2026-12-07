@@ -3,7 +3,7 @@ import json
 import os
 import threading
 import uuid
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
 from google.genai import errors
@@ -906,8 +906,18 @@ class TestMaintenanceFlows:
     def test_undo_disinformation_detection(self, mock_supabase_client):
         undo_disinformation_detection([1, 2])
 
-        mock_supabase_client.reset_audio_file_status.assert_called_once_with([1, 2])
-        mock_supabase_client.delete_stage_1_llm_responses.assert_called_once_with([1, 2])
+        assert mock_supabase_client.mock_calls == [
+            call.delete_stage_1_llm_responses([1, 2]),
+            call.reset_audio_file_status([1, 2]),
+        ]
+
+    def test_undo_disinformation_detection_keeps_the_status_when_the_delete_fails(self, mock_supabase_client):
+        mock_supabase_client.delete_stage_1_llm_responses.side_effect = RuntimeError("delete failed")
+
+        with pytest.raises(RuntimeError, match="delete failed"):
+            undo_disinformation_detection([1, 2])
+
+        mock_supabase_client.reset_audio_file_status.assert_not_called()
 
     def test_undo_disinformation_detection_without_ids(self, mock_supabase_client):
         undo_disinformation_detection([])
