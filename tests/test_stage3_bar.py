@@ -342,6 +342,12 @@ def test_run_row_carries_scores_status_gate_usage_and_cost(stage3, tmp_path):
     assert base["response"]["title"] == both("t") and base["tool_calls"] == [] and base["seconds"] >= 0
 
 
+def test_run_row_tells_a_transcription_the_model_wrote_from_one_built_from_context(stage3, tmp_path):
+    stage3.results[("pv2", 0)] = analysis(valid_response() | {"transcription": "x x x"})
+    rows, _ = run_clip(tmp_path, runs=1)
+    assert rows[1]["own_text"] and not rows[2]["own_text"]
+
+
 def test_run_cost_prices_cached_input_tokens_at_a_tenth(stage3, tmp_path):
     usage = {"prompt_token_count": 1_000_000, "cached_content_token_count": 400_000, "turns": [{}]}
     stage3.results[("pv2", 0)] = analysis(usage=usage)

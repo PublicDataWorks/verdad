@@ -41,7 +41,7 @@ from processing_pipeline.model_config import (  # noqa: E402
     stage3_prompt_cache,
 )
 from processing_pipeline.stage_3 import executors, tasks, web_tools  # noqa: E402
-from processing_pipeline.stage_3.models import Stage3Output  # noqa: E402
+from processing_pipeline.stage_3.models import Stage3Output, fill_text_from_context  # noqa: E402
 from processing_pipeline.supabase_utils import SupabaseClient  # noqa: E402
 from src.scripts.evaluate_prompt import REQUIRED_ENV as EVAL_REQUIRED_ENV  # noqa: E402
 from src.scripts.evaluate_prompt import (  # noqa: E402
@@ -175,6 +175,12 @@ def _schema_ok(response: dict) -> bool:
     return True
 
 
+def _own_text(response: dict) -> bool:
+    """The model wrote a top-level transcription: it is not the text the pipeline builds from context."""
+    built = fill_text_from_context({"context": response.get("context")}).get("transcription")
+    return response.get("transcription") != built
+
+
 def _cost(usage: dict, model: str, now: datetime) -> float | None:
     # estimate_cost bills cached input tokens in full; Gemini bills them at CACHED_INPUT_SHARE of the input price.
     full = estimate_cost(usage, model, now.date())
@@ -197,6 +203,7 @@ def _scored(result: dict, now: datetime) -> dict:
         "verification_status": scores.get("verification_status"),
         "gate_reasons": gate.get("reasons") or [],
         "schema_ok": _schema_ok(response),
+        "own_text": _own_text(response),
         "analyzed_by": result["analyzed_by"],
         "usage": usage,
         "cost_usd": _cost(usage, result["analyzed_by"], now),
@@ -212,6 +219,7 @@ FAILED = {
     "verification_status": None,
     "gate_reasons": [],
     "schema_ok": False,
+    "own_text": False,
     "analyzed_by": None,
     "usage": {},
     "cost_usd": None,
