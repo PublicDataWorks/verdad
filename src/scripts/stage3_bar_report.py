@@ -322,17 +322,6 @@ def _final_turn(field):
     return value
 
 
-def _context_chars(row):
-    context = (row.get("response") or {}).get("context")
-    if not isinstance(context, dict):
-        return None
-    return sum(len(part) for part in context.values() if isinstance(part, str))
-
-
-def _political_score(row):
-    return ((row.get("response") or {}).get("political_leaning") or {}).get("score")
-
-
 def _clip_means(runs):
     per_clip = defaultdict(list)
     for row in runs:
@@ -406,8 +395,8 @@ def _arm_section(header, rows, arm):
         ("Mean score, completed runs", _score, ".1f"),
         ("Answer tokens, final turn", _final_turn("candidates_token_count"), ".0f"),
         ("Thinking tokens, final turn", _final_turn("thoughts_token_count"), ".0f"),
-        ("Context characters", _context_chars, ".0f"),
-        ("Political score", _political_score, "+.2f"),
+        ("Context characters", lambda row: row.get("context_chars"), ".0f"),
+        ("Political score", lambda row: row.get("political_score"), "+.2f"),
     )
     for label, value, spec in per_run:
         lines.append(f"| {label} | " + " | ".join(_fmt(_run_mean(runs[name], w, value), spec) for name in runs) + " |")
@@ -419,7 +408,7 @@ def _arm_section(header, rows, arm):
     counts = (
         ("Runs answered by the restructure call", lambda row: "restructure" in (row.get("usage") or {})),
         ("Runs with the model's own transcription", lambda row: bool(row.get("own_text"))),
-        ("Runs with emotional_tone", lambda row: (row.get("response") or {}).get("emotional_tone") is not None),
+        ("Runs with emotional_tone", lambda row: bool(row.get("emotional_tone"))),
     )
     for label, hit in counts:
         lines.append(f"| {label} | " + " | ".join(f"{sum(map(hit, rs))} of {len(rs)}" for rs in runs.values()) + " |")

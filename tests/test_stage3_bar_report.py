@@ -314,11 +314,7 @@ def test_render_shows_what_a_slimmer_answer_changes():
         if slim and row["snippet_id"] < "c03" and row["run"] == 0:
             row["usage"]["restructure"] = {"model": "m"}
         row["own_text"] = not slim
-        row["response"] = {
-            "context": {"main": "abcd", "main_en": "ab", "before": None},
-            "political_leaning": {"score": 0.5 if slim else 0.25},
-            "emotional_tone": None if slim else [],
-        }
+        row |= {"context_chars": 6, "political_score": 0.5 if slim else 0.25, "emotional_tone": not slim}
     detail = section(r.render(HEADER, rows), "a4")
     assert "| Answer tokens, final turn | 6000 | 4000 |" in detail
     assert "| Thinking tokens, final turn | 5000 | 5000 |" in detail

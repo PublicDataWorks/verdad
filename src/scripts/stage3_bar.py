@@ -600,9 +600,22 @@ async def follow(args, store, data_source, gemini_client, clock=_utcnow, sleep=a
     return code
 
 
+def _answer_facts(response) -> dict:
+    response = response if isinstance(response, dict) else {}
+    context, leaning = response.get("context"), response.get("political_leaning")
+    return {
+        "context_chars": sum(len(part) for part in context.values() if isinstance(part, str))
+        if isinstance(context, dict)
+        else None,
+        "political_score": leaning.get("score") if isinstance(leaning, dict) else None,
+        "emotional_tone": response.get("emotional_tone") is not None,
+    }
+
+
 def _slim(row: dict) -> dict:
-    """A row without what the report does not read: answers, grounding, excerpts, tool results."""
-    row = {key: value for key, value in row.items() if key not in ("response", "grounding", "excerpt")}
+    """A row without what the report does not read: answers (three facts stay), grounding, excerpts, tool results."""
+    facts = _answer_facts(row["response"]) if "response" in row else {}
+    row = {key: value for key, value in row.items() if key not in ("response", "grounding", "excerpt")} | facts
     if row.get("tool_calls"):
         row["tool_calls"] = [
             {"tool": call["tool"]}

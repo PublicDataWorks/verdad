@@ -923,6 +923,17 @@ def test_load_run_slims_the_rows_and_keeps_the_store_whole(follower):
     assert '"results": ["xxx' in follower.store.get("clips/a.jsonl")
 
 
+def test_load_run_keeps_what_the_report_reads_of_the_answer(follower):
+    follower.feed = [polled("a")]
+    assert follower.run(*AA, "--hours", "0.25") == 0
+    _, rows = bar.load_run(follower.store)
+    assert "context_chars" not in rows[0]
+    assert all({"context_chars", "political_score", "emotional_tone"} <= set(row) for row in rows[1:])
+    answer = valid_response() | {"political_leaning": {"score": -0.5}, "emotional_tone": []}
+    assert bar._slim({"response": answer}) == {"context_chars": 6, "political_score": -0.5, "emotional_tone": True}
+    assert bar._slim({"response": None}) == {"context_chars": None, "political_score": None, "emotional_tone": False}
+
+
 def test_report_command_reads_the_store_and_writes_the_file(follower, tmp_path):
     follower.feed = [polled("a"), polled("b")]
     assert follower.run(*AA, "--hours", "0.25") == 0
