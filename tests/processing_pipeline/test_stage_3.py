@@ -30,6 +30,7 @@ from processing_pipeline.stage_3 import (
     update_snippet_in_supabase,
 )
 from processing_pipeline.stage_3.flows import reset_snippet_status_hook
+from processing_pipeline.stage_3.models import Stage3Output, fill_text_from_context
 
 SNIPPET_SELECT = (
     "*, audio_file(radio_station_name, radio_station_code, location_state, location_city, recorded_at, "
@@ -60,6 +61,67 @@ def model_response(text, parts=(), finish_reason=FinishReason.STOP):
         usage_metadata=None,
         candidates=[Mock(content=Mock(parts=list(parts)), finish_reason=finish_reason)],
     )
+
+
+SLIM_FIELDS = ("transcription", "translation", "emotional_tone", "thought_summaries")
+
+
+def stage3_answer(slim=False):
+    """A full answer Stage3Output accepts; slim leaves out the four optional fields."""
+    both = {"spanish": "x", "english": "x"}
+    checklist = (
+        "specific_claims_quoted",
+        "evidence_provided",
+        "scoring_falsity",
+        "defensible_to_factcheckers",
+        "consistent_explanations",
+        "uncertain_claims_scored_low",
+    )
+    answer = {
+        "transcription": "model transcription",
+        "translation": "model translation",
+        "title": both,
+        "summary": both,
+        "explanation": both,
+        "disinformation_categories": [both],
+        "keywords_detected": ["k"],
+        "language": {"primary_language": "Spanish", "dialect": "d", "register": "r"},
+        "context": {
+            "before": "antes ",
+            "before_en": "before ",
+            "main": "principal",
+            "main_en": "main",
+            "after": " después",
+            "after_en": " after",
+        },
+        "confidence_scores": {
+            "overall": 10,
+            "verification_status": "uncertain",
+            "analysis": {
+                "claims": [],
+                "validation_checklist": dict.fromkeys(checklist, True),
+                "score_adjustments": {"initial_score": 10, "final_score": 10, "adjustment_reason": "r"},
+            },
+            "categories": [],
+        },
+        "emotional_tone": [],
+        "political_leaning": {
+            "score": 0.0,
+            "evidence": dict.fromkeys(("policy_positions", "arguments", "rhetoric", "sources", "solutions"), []),
+            "explanation": both | {"score_adjustments": {"initial_score": 0, "final_score": 0, "reasoning": "r"}},
+        },
+        "thought_summaries": "th",
+        "verification_evidence": {
+            "searches_performed": [],
+            "verification_summary": {
+                "total_searches": 0,
+                "claims_contradicted": 0,
+                "claims_unverifiable": 0,
+                "key_findings": "k",
+            },
+        },
+    }
+    return {k: v for k, v in answer.items() if k not in SLIM_FIELDS} if slim else answer
 
 
 class TestStage3:
@@ -244,6 +306,22 @@ class TestStage3:
             error_message=None,
             stage_3_prompt_version_id=None,
         )
+
+    def test_update_snippet_without_emotional_tone(self, mock_supabase_client, mock_gemini_response):
+        del mock_gemini_response["emotional_tone"]
+
+        update_snippet_in_supabase(
+            supabase_client=mock_supabase_client,
+            snippet_id="test-id",
+            gemini_response=mock_gemini_response,
+            grounding_metadata="gm",
+            thought_summaries="thoughts",
+            analyzed_by=GeminiModel.GEMINI_2_5_PRO,
+            status=ProcessingStatus.PROCESSED,
+            error_message=None,
+        )
+
+        assert mock_supabase_client.update_snippet.call_args.kwargs["emotional_tone"] is None
 
     def test_get_metadata(self, sample_snippet):
         result = get_metadata(sample_snippet)
@@ -899,6 +977,38 @@ class TestStage3:
         assert first_call["config"].thinking_config.include_thoughts is True
         assert second_call["config"].thinking_config.thinking_budget == 0
 
+    def test_stage_3_executor_fills_text_for_a_slim_answer(self, mock_gemini_client):
+        answer = model_response(json.dumps(stage3_answer(slim=True)))
+        mock_gemini_client.aio.models.generate_content.side_effect = [answer]
+
+        response = self._run_executor(mock_gemini_client)["response"]
+
+        assert response["transcription"] == "antes principal después"
+        assert response["translation"] == "before main after"
+        assert response["emotional_tone"] is None
+        assert mock_gemini_client.aio.models.generate_content.await_count == 1  # no restructure call
+
+    def test_stage_3_executor_keeps_the_text_of_an_old_shape_answer(self, mock_gemini_client):
+        mock_gemini_client.aio.models.generate_content.side_effect = [model_response(json.dumps(stage3_answer()))]
+
+        response = self._run_executor(mock_gemini_client)["response"]
+
+        assert response["transcription"] == "model transcription"
+        assert response["translation"] == "model translation"
+        assert response["emotional_tone"] == []
+
+    def test_stage_3_executor_fills_text_after_a_restructure_call(self, mock_gemini_client):
+        restructured = stage3_answer(slim=True) | {"is_convertible": True}
+        mock_gemini_client.aio.models.generate_content.side_effect = [
+            model_response("not json"),
+            Mock(usage_metadata=None, parsed=restructured),
+        ]
+
+        response = self._run_executor(mock_gemini_client)["response"]
+
+        assert response["transcription"] == "antes principal después"
+        assert "emotional_tone" not in response
+
     def test_stage_3_executor_collects_thoughts(self, mock_gemini_client):
         thought_part = text_part("thinking...", thought=True)
         answer_part = text_part('{"test": "response"}')
@@ -1249,3 +1359,39 @@ class TestStage3:
         self.run_reset_hook({"snippet_ids": ["test-id"], "skip_review": False, "repeat": False}, Cancelling())
 
         mock_supabase_client.set_snippet_status.assert_not_called()
+
+
+def test_stage_3_output_accepts_the_old_and_the_slim_shape():
+    assert Stage3Output.model_validate(stage3_answer()).transcription == "model transcription"
+    slim = Stage3Output.model_validate(stage3_answer(slim=True)).model_dump()
+    assert {field: slim[field] for field in SLIM_FIELDS} == dict.fromkeys(SLIM_FIELDS)
+
+
+@pytest.mark.parametrize("blank", [None, "", "  \n"])
+def test_fill_text_from_context_replaces_blank_text(blank):
+    output = stage3_answer() | {"transcription": blank, "translation": blank}
+
+    assert fill_text_from_context(output) is output
+    assert (output["transcription"], output["translation"]) == ("antes principal después", "before main after")
+
+
+def test_fill_text_from_context_skips_empty_parts():
+    output = stage3_answer(slim=True)
+    output["context"] |= {"before": "", "before_en": None, "after": "  ", "after_en": 7}
+
+    fill_text_from_context(output)
+
+    assert (output["transcription"], output["translation"]) == ("principal", "main")
+
+
+def test_fill_text_from_context_with_an_empty_context_gives_empty_strings():
+    output = {"context": dict.fromkeys(("before", "before_en", "main", "main_en", "after", "after_en"), "")}
+
+    fill_text_from_context(output)
+
+    assert (output["transcription"], output["translation"]) == ("", "")
+
+
+@pytest.mark.parametrize("output", [{"test": "response"}, {"context": "Test context"}, {"context": None}])
+def test_fill_text_from_context_without_context_parts_changes_nothing(output):
+    assert fill_text_from_context(dict(output)) == output

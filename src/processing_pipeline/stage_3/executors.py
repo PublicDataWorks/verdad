@@ -39,6 +39,7 @@ from processing_pipeline.stage_3.models import (
     apply_evidence_caps,
     cited_url_keys,
     fill_publication_dates,
+    fill_text_from_context,
 )
 from processing_pipeline.stage_3.web_tools import (
     SEARCH_TOOLS,
@@ -240,6 +241,7 @@ class Stage3Executor:
                 output = await cls.__structure_with_schema(
                     gemini_client, analysis_text, prompt_version["output_schema"], usage
                 )
+            output = fill_text_from_context(output)
 
             # Deterministic evidence gate: never let an unevidenced analysis reach the analyst feed. A
             # contradicting source only counts if a tool actually returned its URL in this session, and a result

@@ -351,7 +351,7 @@ def test_run_cost_prices_cached_input_tokens_at_a_tenth(stage3, tmp_path):
 
 def test_run_row_flags_a_response_the_production_schema_rejects(stage3, tmp_path):
     broken = valid_response()
-    del broken["translation"]
+    del broken["title"]
     stage3.results[("pv2", 0)] = analysis(broken)
     rows, _ = run_clip(tmp_path, runs=1)
     assert rows[1]["schema_ok"] and not rows[2]["schema_ok"] and rows[2]["ok"]
