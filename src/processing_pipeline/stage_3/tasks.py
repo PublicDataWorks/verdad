@@ -90,7 +90,7 @@ def update_snippet_in_supabase(
         keywords_detected=gemini_response["keywords_detected"],
         language=gemini_response["language"],
         confidence_scores=gemini_response["confidence_scores"],
-        emotional_tone=gemini_response["emotional_tone"],
+        emotional_tone=gemini_response.get("emotional_tone"),
         context=gemini_response["context"],
         political_leaning=gemini_response["political_leaning"],
         grounding_metadata=grounding_metadata,

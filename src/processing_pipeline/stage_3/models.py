@@ -208,8 +208,11 @@ class VerificationEvidence(BaseModel):
 class Stage3Output(BaseModel):
     """Main model for Stage 3 output."""
 
-    transcription: str = Field(description="Transcription of the entire audio clip in the original language")
-    translation: str = Field(description="Translation of the transcription into English")
+    # A prompt may leave both out: fill_text_from_context rebuilds them from context.
+    transcription: str | None = Field(
+        default=None, description="Transcription of the entire audio clip in the original language"
+    )
+    translation: str | None = Field(default=None, description="Translation of the transcription into English")
     title: Title = Field(description="Descriptive title of the snippet")
     summary: Summary = Field(description="Objective summary of the snippet")
     explanation: Explanation = Field(
@@ -224,14 +227,36 @@ class Stage3Output(BaseModel):
     language: Language
     context: Context
     confidence_scores: ConfidenceScores
-    emotional_tone: list[EmotionalToneItem]
+    emotional_tone: list[EmotionalToneItem] | None = None
     political_leaning: PoliticalLeaning
-    thought_summaries: str = Field(
-        description="A summary of your reasoning process, key observations, and analytical steps taken during the analysis"
+    thought_summaries: str | None = Field(
+        default=None,
+        description="A summary of your reasoning process, key observations, and analytical steps taken during the analysis",
     )
     verification_evidence: VerificationEvidence = Field(
         description="Complete documentation of all web searches performed during fact-checking"
     )
+
+
+CONTEXT_TEXT_PARTS = {
+    "transcription": ("before", "main", "after"),
+    "translation": ("before_en", "main_en", "after_en"),
+}
+
+
+def _text(value) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def fill_text_from_context(output: dict) -> dict:
+    """Fill a blank top-level transcription and translation from the context parts. Returns output."""
+    context = output.get("context")
+    if not isinstance(context, dict):
+        return output
+    for field, keys in CONTEXT_TEXT_PARTS.items():
+        if not _text(output.get(field)):
+            output[field] = " ".join(filter(None, (_text(context.get(key)) for key in keys)))
+    return output
 
 
 # --- Deterministic evidence gate -------------------------------------------------------------------

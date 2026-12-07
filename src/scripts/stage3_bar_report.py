@@ -314,6 +314,14 @@ def _score(row):
     return row["overall"] if _completed(row) else None
 
 
+def _final_turn(field):
+    def value(row):
+        turns = (row.get("usage") or {}).get("turns")
+        return turns[-1].get(field) if turns else None
+
+    return value
+
+
 def _clip_means(runs):
     per_clip = defaultdict(list)
     for row in runs:
@@ -385,6 +393,10 @@ def _arm_section(header, rows, arm):
         ),
         ("Cost per run (USD)", lambda row: row.get("cost_usd"), ".3f"),
         ("Mean score, completed runs", _score, ".1f"),
+        ("Answer tokens, final turn", _final_turn("candidates_token_count"), ".0f"),
+        ("Thinking tokens, final turn", _final_turn("thoughts_token_count"), ".0f"),
+        ("Context characters", lambda row: row.get("context_chars"), ".0f"),
+        ("Political score", lambda row: row.get("political_score"), "+.2f"),
     )
     for label, value, spec in per_run:
         lines.append(f"| {label} | " + " | ".join(_fmt(_run_mean(runs[name], w, value), spec) for name in runs) + " |")
@@ -393,6 +405,13 @@ def _arm_section(header, rows, arm):
         f"{sum(1 for row in rs if row.get('analyzed_by') not in (None, model))} of {len(rs)}" for rs in runs.values()
     ]
     lines.append(f"| Runs on another model than {model} | " + " | ".join(other) + " |")
+    counts = (
+        ("Runs answered by the restructure call", lambda row: "restructure" in (row.get("usage") or {})),
+        ("Runs with the model's own transcription", lambda row: bool(row.get("own_text"))),
+        ("Runs with emotional_tone", lambda row: bool(row.get("emotional_tone"))),
+    )
+    for label, hit in counts:
+        lines.append(f"| {label} | " + " | ".join(f"{sum(map(hit, rs))} of {len(rs)}" for rs in runs.values()) + " |")
 
     means = {name: _clip_means(runs[name]) for name in runs}
     shift = {sid: means[arm][sid] - means[BASELINE][sid] for sid in set(means[arm]) & set(means[BASELINE])}

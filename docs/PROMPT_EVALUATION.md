@@ -188,8 +188,8 @@ line) and `clips/<snippet id>.jsonl`: one `clip` line (weight, production's Stag
 time, station, language, pre-fetched source count, Stage 1 excerpt, git sha, start and end), then
 one `run` line per analysis
 (arm, run, ok or error, score after and before the evidence gate, verification status, gate
-reasons, schema check, attempts, seconds, tokens per turn, cost, the full answer, grounding, every
-tool call with its result).
+reasons, schema check, whether the model wrote its own top-level transcription, attempts, seconds,
+tokens per turn, cost, the full answer, grounding, every tool call with its result).
 
 ## Eval-set format
 

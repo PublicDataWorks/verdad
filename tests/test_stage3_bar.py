@@ -21,6 +21,12 @@ from src.scripts import stage3_bar_report as report
 NOW = datetime(2026, 12, 10, 12, tzinfo=timezone.utc)
 
 
+@pytest.fixture(autouse=True)
+def unwrapped_fill(monkeypatch):
+    # install_recorder wraps it in place
+    monkeypatch.setattr(executors, "fill_text_from_context", executors.fill_text_from_context)
+
+
 def test_pick_weight_takes_every_high_clip_and_half_of_the_rest():
     ids = [str(uuid.UUID(int=i)) for i in range(200)]
     assert all(bar.pick_weight(i, 85) == 1 for i in ids)
@@ -342,6 +348,25 @@ def test_run_row_carries_scores_status_gate_usage_and_cost(stage3, tmp_path):
     assert base["response"]["title"] == both("t") and base["tool_calls"] == [] and base["seconds"] >= 0
 
 
+def test_run_row_tells_a_transcription_the_model_wrote_from_one_the_pipeline_filled(stage3, tmp_path, fake_tools):
+    async def answered(response):
+        return analysis(executors.fill_text_from_context(response))
+
+    slim = {key: value for key, value in valid_response().items() if key != "transcription"}
+    stage3.results[("pv", 0)] = lambda order: answered(valid_response() | {"transcription": "x x x"})
+    stage3.results[("pv2", 0)] = lambda order: answered(slim)
+    bar.install_recorder()
+    rows, _ = run_clip(tmp_path, runs=1)
+    assert rows[1]["own_text"] is True and rows[2]["own_text"] is False
+    assert rows[1]["response"]["transcription"] == rows[2]["response"]["transcription"] == "x x x"
+
+
+def test_run_row_without_a_recorded_fill_has_no_own_text(stage3, tmp_path):
+    stage3.results[("pv2", 0)] = RuntimeError("boom")
+    rows, _ = run_clip(tmp_path, runs=1)
+    assert [row["own_text"] for row in rows[1:]] == [False, False]
+
+
 def test_run_cost_prices_cached_input_tokens_at_a_tenth(stage3, tmp_path):
     usage = {"prompt_token_count": 1_000_000, "cached_content_token_count": 400_000, "turns": [{}]}
     stage3.results[("pv2", 0)] = analysis(usage=usage)
@@ -351,7 +376,7 @@ def test_run_cost_prices_cached_input_tokens_at_a_tenth(stage3, tmp_path):
 
 def test_run_row_flags_a_response_the_production_schema_rejects(stage3, tmp_path):
     broken = valid_response()
-    del broken["translation"]
+    del broken["title"]
     stage3.results[("pv2", 0)] = analysis(broken)
     rows, _ = run_clip(tmp_path, runs=1)
     assert rows[1]["schema_ok"] and not rows[2]["schema_ok"] and rows[2]["ok"]
@@ -497,9 +522,10 @@ def test_recorder_keeps_the_tool_declaration_the_model_sees(monkeypatch):
 
 def test_recorder_installs_once(fake_tools):
     bar.install_recorder()
-    wrapped = dict(executors.WEB_TOOLS)
+    wrapped, fill = dict(executors.WEB_TOOLS), executors.fill_text_from_context
     bar.install_recorder()
     assert executors.WEB_TOOLS == wrapped and wrapped["web_url_read"] is not fake_tools["web_url_read"]
+    assert executors.fill_text_from_context is fill
 
 
 def test_a_tool_call_outside_a_run_is_not_recorded(fake_tools):
@@ -895,6 +921,17 @@ def test_load_run_slims_the_rows_and_keeps_the_store_whole(follower):
         {"tool": "web_url_read", "error": "TimeoutError: slow page"},
     ]
     assert '"results": ["xxx' in follower.store.get("clips/a.jsonl")
+
+
+def test_load_run_keeps_what_the_report_reads_of_the_answer(follower):
+    follower.feed = [polled("a")]
+    assert follower.run(*AA, "--hours", "0.25") == 0
+    _, rows = bar.load_run(follower.store)
+    assert "context_chars" not in rows[0]
+    assert all({"context_chars", "political_score", "emotional_tone"} <= set(row) for row in rows[1:])
+    answer = valid_response() | {"political_leaning": {"score": -0.5}, "emotional_tone": []}
+    assert bar._slim({"response": answer}) == {"context_chars": 6, "political_score": -0.5, "emotional_tone": True}
+    assert bar._slim({"response": None}) == {"context_chars": None, "political_score": None, "emotional_tone": False}
 
 
 def test_report_command_reads_the_store_and_writes_the_file(follower, tmp_path):

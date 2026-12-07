@@ -303,6 +303,43 @@ def test_render_counts_runs_on_another_model():
     assert "| Runs on another model than gemini-3.8-flash | 0 of 120 | 6 of 120 |" in r.render(HEADER, rows)
 
 
+def test_render_shows_what_a_slimmer_answer_changes():
+    rows = rows_for(steady_clips(a4=lambda i, high: [87, 87] if high else [50, 50]))
+    for row in rows:
+        if row["kind"] != "run":
+            continue
+        slim = row["arm"] == "a4"
+        final = {"candidates_token_count": 4000 if slim else 6000, "thoughts_token_count": 5000}
+        row["usage"] = {"turns": [{"candidates_token_count": 300, "thoughts_token_count": 100}, final]}
+        if slim and row["snippet_id"] < "c03" and row["run"] == 0:
+            row["usage"]["restructure"] = {"model": "m"}
+        row["own_text"] = not slim
+        row |= {"context_chars": 6, "political_score": 0.5 if slim else 0.25, "emotional_tone": not slim}
+    detail = section(r.render(HEADER, rows), "a4")
+    assert "| Answer tokens, final turn | 6000 | 4000 |" in detail
+    assert "| Thinking tokens, final turn | 5000 | 5000 |" in detail
+    assert "| Context characters | 6 | 6 |" in detail
+    assert "| Political score | +0.25 | +0.50 |" in detail
+    assert "| Runs answered by the restructure call | 0 of 120 | 3 of 120 |" in detail
+    assert "| Runs with the model's own transcription | 120 of 120 | 0 of 120 |" in detail
+    assert "| Runs with emotional_tone | 120 of 120 | 0 of 120 |" in detail
+
+
+def test_render_answer_lines_survive_runs_without_an_answer():
+    rows = rows_for(steady_clips(a4=lambda i, high: [None, None]))
+    for row in rows:
+        if row["kind"] == "run" and row["arm"] == "a4":
+            row |= {"usage": {}, "response": None}
+        elif row["kind"] == "run":
+            row["usage"] = {"turns": []}
+    detail = section(r.render(HEADER, rows), "a4")
+    for label in ("Answer tokens, final turn", "Thinking tokens, final turn", "Context characters", "Political score"):
+        assert f"| {label} | no data | no data |" in detail
+    assert "| Runs answered by the restructure call | 0 of 120 | 0 of 120 |" in detail
+    assert "| Runs with the model's own transcription | 0 of 120 | 0 of 120 |" in detail
+    assert "| Runs with emotional_tone | 0 of 120 | 0 of 120 |" in detail
+
+
 def test_render_detail_lists_status_mix_gate_reasons_tools_cost_and_languages():
     rows = rows_for(steady_clips(b2=lambda i, high: [87, 87] if high else [50, 50]))
     for row in rows:

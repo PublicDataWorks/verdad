@@ -137,6 +137,8 @@ class Arm:
 
 # The tool calls of the run in progress; every run is its own asyncio task, so each sees its own list.
 _TOOL_CALLS: ContextVar[list | None] = ContextVar("stage3_bar_tool_calls", default=None)
+# Per answer of the run in progress: it had a top-level transcription before the pipeline filled it.
+_OWN_TEXT: ContextVar[list | None] = ContextVar("stage3_bar_own_text", default=None)
 
 
 def _recorded(name, tool):
@@ -160,11 +162,26 @@ def _recorded(name, tool):
     return wrapper
 
 
+def _recorded_fill(fill):
+    @functools.wraps(fill)
+    def wrapper(output):
+        seen = _OWN_TEXT.get()
+        if seen is not None:
+            text = output.get("transcription")
+            seen.append(isinstance(text, str) and bool(text.strip()))
+        return fill(output)
+
+    wrapper.bar_recorded = True
+    return wrapper
+
+
 def install_recorder() -> None:
-    """Wrap Stage 3's web tools so each run keeps its tool calls with their full results."""
+    """Wrap Stage 3's web tools and its text fill so each run keeps its tool calls and who wrote the transcription."""
     for name, tool in list(executors.WEB_TOOLS.items()):
         if not getattr(tool, "bar_recorded", False):
             executors.WEB_TOOLS[name] = _recorded(name, tool)
+    if not getattr(executors.fill_text_from_context, "bar_recorded", False):
+        executors.fill_text_from_context = _recorded_fill(executors.fill_text_from_context)
 
 
 def _schema_ok(response: dict) -> bool:
@@ -222,7 +239,9 @@ FAILED = {
 
 async def _run(arm: Arm, index: int, row: dict, gemini_client, audio: str, metadata: dict, sources, now: datetime):
     calls: list[dict] = []
+    own_text: list[bool] = []
     _TOOL_CALLS.set(calls)
+    _OWN_TEXT.set(own_text)
     attempts = 0
     cache_prompt = stage3_prompt_cache()
 
@@ -230,6 +249,7 @@ async def _run(arm: Arm, index: int, row: dict, gemini_client, audio: str, metad
         nonlocal attempts
         attempts += 1
         calls.clear()  # the row keeps the tool calls of the attempt that answered
+        own_text.clear()
         # Production's entry, standard tier: Flex would let the arms of a clip drift apart in time.
         return await tasks.analyze_with_fallback(
             gemini_client,
@@ -252,6 +272,7 @@ async def _run(arm: Arm, index: int, row: dict, gemini_client, audio: str, metad
         row
         | {"arm": arm.name, "run": index}
         | outcome
+        | {"own_text": bool(own_text) and own_text[-1]}
         | {"attempts": attempts, "seconds": round(time.monotonic() - started, 1), "tool_calls": calls}
     )
 
@@ -579,9 +600,22 @@ async def follow(args, store, data_source, gemini_client, clock=_utcnow, sleep=a
     return code
 
 
+def _answer_facts(response) -> dict:
+    response = response if isinstance(response, dict) else {}
+    context, leaning = response.get("context"), response.get("political_leaning")
+    return {
+        "context_chars": sum(len(part) for part in context.values() if isinstance(part, str))
+        if isinstance(context, dict)
+        else None,
+        "political_score": leaning.get("score") if isinstance(leaning, dict) else None,
+        "emotional_tone": response.get("emotional_tone") is not None,
+    }
+
+
 def _slim(row: dict) -> dict:
-    """A row without what the report does not read: answers, grounding, excerpts, tool results."""
-    row = {key: value for key, value in row.items() if key not in ("response", "grounding", "excerpt")}
+    """A row without what the report does not read: answers (three facts stay), grounding, excerpts, tool results."""
+    facts = _answer_facts(row["response"]) if "response" in row else {}
+    row = {key: value for key, value in row.items() if key not in ("response", "grounding", "excerpt")} | facts
     if row.get("tool_calls"):
         row["tool_calls"] = [
             {"tool": call["tool"]}
