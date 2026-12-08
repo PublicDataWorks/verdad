@@ -527,6 +527,105 @@ def test_standard_tier_error_is_raised():
         run(fake_client(overloaded))
 
 
+@pytest.fixture(autouse=True)
+def fresh_flex_gate(monkeypatch):
+    monkeypatch.setattr(executors, "FLEX_GATE", executors.FlexGate())
+
+
+WAITING = executors.HoldState(arm=True, age_h=3.0, capped=False, wait=True)
+NOT_WAITING = executors.HoldState(arm=False, age_h=3.0, capped=False, wait=False)
+
+
+def test_waiting_clip_is_thrown_back_when_flex_refuses_its_first_call(flex_sleep):
+    client = fake_client(at_capacity(), at_capacity(), at_capacity(), model_turn(Part.from_text(text="done")))
+
+    with pytest.raises(executors.FlexHold):
+        run_flex(client, flex=Stage3FlexOptions(retries=2), hold=WAITING)
+
+    assert tiers(client) == [ServiceTier.FLEX] * 3  # no call on the standard tier
+    assert executors.FLEX_GATE.closed()
+    assert executors.FLEX_BREAKER.drops == 0
+
+
+def test_refused_first_call_of_a_clip_that_may_not_wait_closes_the_gate_and_runs_on_standard():
+    client = fake_client(at_capacity(), model_turn(Part.from_text(text="done")))
+
+    text, _, usage, _ = run_flex(client, hold=NOT_WAITING)
+
+    assert text == "done"
+    assert tiers(client) == [ServiceTier.FLEX, None]
+    assert usage["flex_drops"] == 1
+    assert executors.FLEX_GATE.closed()
+
+
+@pytest.mark.parametrize(
+    "drop",
+    [
+        errors.ServerError(500, {"error": {"message": "internal", "status": "INTERNAL"}}),
+        errors.ClientError(429, {"error": {"message": "busy", "status": "RESOURCE_EXHAUSTED"}}),
+        TimeoutError(),
+    ],
+    ids=["500", "429", "timeout"],
+)
+def test_first_call_drop_other_than_a_refusal_never_holds(drop):
+    # A clip that fails this way every time would stall the whole hold arm behind it
+    client = fake_client(drop, model_turn(Part.from_text(text="done")))
+
+    text, _, usage, _ = run_flex(client, hold=WAITING)
+
+    assert text == "done"
+    assert tiers(client) == [ServiceTier.FLEX, None]
+    assert usage["flex_drops"] == 1
+    assert not executors.FLEX_GATE.closed()
+
+
+def test_refusal_after_the_first_call_never_holds():
+    client = fake_client(
+        model_turn(tool_call("run", cmd="q")), at_capacity(), model_turn(Part.from_text(text="done"))
+    )
+
+    text, _, _, _ = run_flex(client, hold=WAITING)
+
+    assert text == "done"
+    assert tiers(client) == [ServiceTier.FLEX, ServiceTier.FLEX, None]
+    assert not executors.FLEX_GATE.closed()
+
+
+def test_paused_breaker_throws_a_waiting_clip_back_before_any_call():
+    for _ in range(executors.FlexBreaker.MAX_DROPS):
+        executors.FLEX_BREAKER.record(dropped=True)
+    client = fake_client(model_turn(Part.from_text(text="done")))
+
+    with pytest.raises(executors.FlexHold):
+        run_flex(client, hold=WAITING)
+
+    client.aio.models.generate_content.assert_not_awaited()
+
+
+def test_refused_first_call_leaves_the_gate_open_without_a_hold():
+    client = fake_client(at_capacity(), model_turn(Part.from_text(text="done")))
+
+    run_flex(client)
+
+    assert not executors.FLEX_GATE.closed()
+
+
+def test_gate_reopens_after_its_period_and_stays_closed_while_the_breaker_pauses(monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(executors.time, "monotonic", lambda: now[0])
+    gate = executors.FlexGate()
+    assert not gate.closed()
+
+    gate.close()
+    assert gate.closed()
+    now[0] += executors.FLEX_GATE_S
+    assert not gate.closed()
+
+    for _ in range(executors.FlexBreaker.MAX_DROPS):
+        executors.FLEX_BREAKER.record(dropped=True)
+    assert gate.closed()
+
+
 def declared_tools(client):
     config = client.aio.models.generate_content.await_args.kwargs["config"]
     return [d.name for tool in config.tools for d in tool.function_declarations]

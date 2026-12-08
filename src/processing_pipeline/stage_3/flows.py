@@ -9,13 +9,15 @@ from prefect.task_runners import ConcurrentTaskRunner
 
 from processing_pipeline.constants import ProcessingStatus, PromptStage
 from processing_pipeline.gemini_retry import GEMINI_HTTP_OPTIONS
-from processing_pipeline.model_config import stage3_repeat_dedup
+from processing_pipeline.model_config import stage3_flex_hold, stage3_repeat_dedup
+from processing_pipeline.stage_3 import executors
 from processing_pipeline.stage_3.tasks import (
     copy_repeat_analysis,
     download_audio_file_from_s3,
     fetch_a_new_snippet_from_supabase,
     fetch_a_specific_snippet_from_supabase,
     find_repeat_source,
+    hold_state,
     process_snippet,
 )
 from processing_pipeline.supabase_utils import SupabaseClient
@@ -89,8 +91,12 @@ async def in_depth_analysis(snippet_ids, skip_review, repeat):
                 os.remove(local_file)
     else:
         repeat_dedup = stage3_repeat_dedup()
+        flex_hold = stage3_flex_hold()
         while True:
-            snippet = fetch_a_new_snippet_from_supabase(supabase_client)  # TODO: Retry failed snippets (status: Error)
+            # Closed gate: the claim skips clips that may wait for Flex (VER-499)
+            gate_closed = bool(flex_hold) and executors.FLEX_GATE.closed()
+            # TODO: Retry failed snippets (status: Error)
+            snippet = fetch_a_new_snippet_from_supabase(supabase_client, flex_hold, gate_closed)
 
             copied = False
             if snippet and repeat_dedup:
@@ -98,6 +104,9 @@ async def in_depth_analysis(snippet_ids, skip_review, repeat):
                 copied = bool(source) and copy_repeat_analysis(supabase_client, snippet, source)
 
             if snippet and not copied:
+                hold = hold_state(snippet, flex_hold, gate_closed) if flex_hold else None
+                if hold and hold.capped:
+                    print(f"Hold cap passed: {snippet['id']} {hold.age_h:.1f} h, running as today")
                 local_file = download_audio_file_from_s3(s3_client, R2_BUCKET_NAME, snippet["file_path"])
 
                 # Process the snippet
@@ -108,6 +117,7 @@ async def in_depth_analysis(snippet_ids, skip_review, repeat):
                     local_file=local_file,
                     skip_review=skip_review,
                     prompt_version=prompt_version,
+                    hold=hold,
                 )
 
                 print(f"Delete the downloaded snippet clip: {local_file}")

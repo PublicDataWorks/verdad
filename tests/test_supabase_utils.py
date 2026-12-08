@@ -5,6 +5,7 @@ import pytest
 from postgrest.exceptions import APIError
 from processing_pipeline.supabase_utils import SupabaseClient
 from processing_pipeline.constants import GeminiModel
+from processing_pipeline.model_config import Stage3FlexHold
 
 
 class TestSupabaseClient:
@@ -75,6 +76,19 @@ class TestSupabaseClient:
         supabase_client.get_a_new_snippet_and_reserve_it("run-1")
 
         mock_supabase.rpc.assert_called_once_with("fetch_a_new_snippet_and_reserve_it", {"p_flow_run_id": "run-1"})
+
+    @pytest.mark.parametrize("flow_run_id, run_params", [("run-1", {"p_flow_run_id": "run-1"}), (None, {})])
+    def test_get_a_new_snippet_and_reserve_it_sends_the_flex_hold(
+        self, supabase_client, mock_supabase, flow_run_id, run_params
+    ):
+        flex_hold = Stage3FlexHold(mode="half", max_h=16)
+
+        supabase_client.get_a_new_snippet_and_reserve_it(flow_run_id, flex_hold=flex_hold, gate_closed=True)
+
+        mock_supabase.rpc.assert_called_once_with(
+            "fetch_a_new_snippet_and_reserve_it",
+            run_params | {"p_hold_mode": "half", "p_hold_max_h": 16, "p_gate_closed": True},
+        )
 
     def test_release_flow_run_snippets(self, supabase_client, mock_supabase):
         mock_supabase.rpc.return_value.execute.return_value.data = {"requeued": 2, "errored": 0}

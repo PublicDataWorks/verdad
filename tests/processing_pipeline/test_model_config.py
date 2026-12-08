@@ -358,6 +358,48 @@ class TestStage3FlexOptions:
             mc.stage3_flex_options()
 
 
+class TestStage3FlexHold:
+    @pytest.fixture(autouse=True)
+    def flex_tier(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_SERVICE_TIER", "flex")
+        monkeypatch.delenv("STAGE3_FLEX_HOLD", raising=False)
+        monkeypatch.delenv("STAGE3_FLEX_HOLD_MAX_H", raising=False)
+
+    @pytest.mark.parametrize("value", [None, "", "off", "OFF"])
+    def test_off_by_default(self, monkeypatch, value):
+        if value is not None:
+            monkeypatch.setenv("STAGE3_FLEX_HOLD", value)
+        assert mc.stage3_flex_hold() is None
+
+    @pytest.mark.parametrize("value, mode", [("half", "half"), ("ALL", "all")])
+    def test_mode_with_the_default_cap(self, monkeypatch, value, mode):
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", value)
+        assert mc.stage3_flex_hold() == mc.Stage3FlexHold(mode=mode, max_h=16)
+
+    def test_cap(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", "half")
+        monkeypatch.setenv("STAGE3_FLEX_HOLD_MAX_H", "19")
+        assert mc.stage3_flex_hold() == mc.Stage3FlexHold(mode="half", max_h=19)
+
+    @pytest.mark.parametrize("tier", [None, "standard"])
+    def test_no_hold_off_the_flex_tier(self, monkeypatch, tier):
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", "half")
+        monkeypatch.delenv("STAGE3_SERVICE_TIER") if tier is None else monkeypatch.setenv("STAGE3_SERVICE_TIER", tier)
+        assert mc.stage3_flex_hold() is None
+
+    def test_bad_mode_raises(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", "true")
+        with pytest.raises(ValueError, match="STAGE3_FLEX_HOLD='true'"):
+            mc.stage3_flex_hold()
+
+    @pytest.mark.parametrize("value", ["0", "20", "16.5", "-1", "soon"])
+    def test_bad_cap_raises(self, monkeypatch, value):
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", "half")
+        monkeypatch.setenv("STAGE3_FLEX_HOLD_MAX_H", value)
+        with pytest.raises(ValueError, match=f"STAGE3_FLEX_HOLD_MAX_H='{value}'"):
+            mc.stage3_flex_hold()
+
+
 class TestStage1FileWorkers:
     def test_default_is_one_file_at_a_time(self, monkeypatch):
         monkeypatch.delenv("STAGE1_FILE_WORKERS", raising=False)
