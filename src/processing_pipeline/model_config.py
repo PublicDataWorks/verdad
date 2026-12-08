@@ -65,6 +65,7 @@ STAGE1_ANCHOR_TIMESTAMPS_ENV = "STAGE1_ANCHOR_TIMESTAMPS"
 STAGE1_SKIP_SHORT_TRANSCRIPTS_ENV = "STAGE1_SKIP_SHORT_TRANSCRIPTS"
 STAGE1_DETECTION_CACHE_ENV = "STAGE1_DETECTION_CACHE"
 STAGE1_FILE_WORKERS_ENV = "STAGE1_FILE_WORKERS"
+STAGE1_SERVICE_TIER_ENV = "STAGE1_SERVICE_TIER"
 
 # Stage 2 clipping (not models, but read and checked the same way)
 STAGE2_USE_WORD_TIMES_ENV = "STAGE2_USE_WORD_TIMES"
@@ -155,6 +156,7 @@ class Stage1FlowOptions:
     detection_passes: DetectionPasses = DetectionPasses.TWO
     anchor_timestamps: bool = False
     skip_short_transcripts: bool = False
+    service_tier: ServiceTier | None = None
 
 
 def stage1_flow_options() -> Stage1FlowOptions:
@@ -167,6 +169,7 @@ def stage1_flow_options() -> Stage1FlowOptions:
     - STAGE1_ANCHOR_TIMESTAMPS=true: flagged snippet times from word timestamps where the recording has them.
     - STAGE1_SKIP_SHORT_TRANSCRIPTS=true: no detection on a recording with almost no speech (VER-495). Needs
       STAGE1_TRANSCRIPTION_METHOD=open_model, the only transcripts the cut was measured on.
+    - STAGE1_SERVICE_TIER=flex: main detection tries the Flex tier first (VER-501); read here so a typo fails the run.
     """
     transcribe_first = _env_flag(STAGE1_TRANSCRIBE_FIRST_ENV)
     if transcribe_first and stage1_transcription_method() == TranscriptionMethod.SEGMENTS:
@@ -205,6 +208,7 @@ def stage1_flow_options() -> Stage1FlowOptions:
         detection_passes=passes,
         anchor_timestamps=stage1_anchor_timestamps(),
         skip_short_transcripts=skip_short_transcripts,
+        service_tier=stage1_service_tier(),
     )
 
 
@@ -297,14 +301,23 @@ def stage3_repeat_dedup() -> bool:
     return _env_flag(STAGE3_REPEAT_DEDUP_ENV)
 
 
-def stage3_service_tier() -> ServiceTier | None:
-    """STAGE3_SERVICE_TIER=flex: half-price, slower main-model calls (VER-476); unset or standard means None."""
-    value = (_env(STAGE3_SERVICE_TIER_ENV) or "standard").lower()
+def _service_tier(name: str) -> ServiceTier | None:
+    value = (_env(name) or "standard").lower()
     if value == "standard":
         return None
     if value == ServiceTier.FLEX.value:
         return ServiceTier.FLEX
-    raise ValueError(f"{STAGE3_SERVICE_TIER_ENV}={value!r}; expected flex or standard")
+    raise ValueError(f"{name}={value!r}; expected flex or standard")
+
+
+def stage1_service_tier() -> ServiceTier | None:
+    """STAGE1_SERVICE_TIER=flex: main detection tries the half-price Flex tier once, then standard (VER-501)."""
+    return _service_tier(STAGE1_SERVICE_TIER_ENV)
+
+
+def stage3_service_tier() -> ServiceTier | None:
+    """STAGE3_SERVICE_TIER=flex: half-price, slower main-model calls (VER-476); unset or standard means None."""
+    return _service_tier(STAGE3_SERVICE_TIER_ENV)
 
 
 @dataclass(frozen=True)

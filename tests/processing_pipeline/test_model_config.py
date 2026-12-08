@@ -279,6 +279,21 @@ class TestStage1FlowOptions:
         assert mc.stage1_detection_cache() is True
 
 
+class TestStage1ServiceTier:
+    def test_standard_by_default(self):
+        assert mc.stage1_service_tier() is None
+        assert mc.stage1_flow_options().service_tier is None
+
+    def test_flex(self, monkeypatch):
+        monkeypatch.setenv("STAGE1_SERVICE_TIER", "flex")
+        assert mc.stage1_flow_options().service_tier is ServiceTier.FLEX
+
+    def test_a_typo_fails_when_the_flow_reads_its_options(self, monkeypatch):
+        monkeypatch.setenv("STAGE1_SERVICE_TIER", "flexx")
+        with pytest.raises(ValueError, match="STAGE1_SERVICE_TIER='flexx'; expected flex or standard"):
+            mc.stage1_flow_options()
+
+
 class TestStage3ServiceTier:
     @pytest.mark.parametrize("value", [None, "", "standard", " Standard "])
     def test_standard_unless_flex(self, monkeypatch, value):

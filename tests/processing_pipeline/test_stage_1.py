@@ -5,6 +5,7 @@ import threading
 import uuid
 from unittest.mock import Mock, call, patch
 
+import httpx
 import pytest
 from google.genai import errors
 from google.genai.types import (
@@ -15,13 +16,14 @@ from google.genai.types import (
     GenerateContentResponseUsageMetadata,
     HarmBlockThreshold,
     HarmCategory,
+    ServiceTier,
     ThinkingLevel,
 )
 from prefect.states import Cancelling, Crashed
 from pydub import AudioSegment
 
 from processing_pipeline.constants import GeminiModel, ProcessingStatus
-from processing_pipeline.gemini_retry import GEMINI_HTTP_OPTIONS
+from processing_pipeline.gemini_retry import FLEX_HTTP_OPTIONS, GEMINI_HTTP_OPTIONS
 from processing_pipeline.model_config import TranscriptionMethod
 from processing_pipeline.stage_1 import executors as stage_1_executors
 from processing_pipeline.stage_1 import (
@@ -244,7 +246,19 @@ class TestDetectionFunctions:
             metadata={"station": "test"},
             prompt_version=PROMPT_VERSION,
             kb_context="kb",
+            flex=True,
         )
+
+    def test_a_prefect_retry_of_the_detection_task_skips_flex(self):
+        with (
+            patch("processing_pipeline.stage_1.tasks.Stage1Executor") as mock_executor,
+            patch("processing_pipeline.stage_1.tasks.task_run", Mock(run_count=2)),
+        ):
+            mock_executor.run.return_value = ({"flagged_snippets": []}, {})
+
+            disinformation_detection_with_gemini(Mock(), "T", {}, PROMPT_VERSION, GeminiModel.GEMINI_2_5_FLASH)
+
+        assert mock_executor.run.call_args.kwargs["flex"] is False
 
     def test_disinformation_detection_requires_client(self):
         with pytest.raises(ValueError, match="Gemini client is not provided"):
@@ -552,6 +566,90 @@ class TestStage1DetectionCache:
         _, kwargs = client.models.generate_content.call_args
         assert kwargs["contents"] == ["prompt"]
         assert kwargs["config"].system_instruction == "system"
+
+
+class TestStage1DetectionFlex:
+    BUSY = errors.ServerError(503, {"error": {"message": "The model is overloaded."}})
+
+    @pytest.fixture(autouse=True)
+    def _flex_on_cache_on(self, monkeypatch):
+        monkeypatch.setenv("STAGE1_SERVICE_TIER", "flex")
+        monkeypatch.setenv("STAGE1_DETECTION_CACHE", "true")
+        stage_1_executors._DETECTION_CACHES.clear()
+
+    _client = staticmethod(TestStage1DetectionCache._client)
+    _run = staticmethod(TestStage1DetectionCache._run)
+
+    @staticmethod
+    def _configs(client):
+        return [kwargs["config"] for _, kwargs in client.models.generate_content.call_args_list]
+
+    def test_standard_by_default(self, monkeypatch):
+        monkeypatch.delenv("STAGE1_SERVICE_TIER")
+        client = self._client()
+
+        _, usage = self._run(client)
+
+        (config,) = self._configs(client)
+        assert (config.service_tier, config.http_options) == (None, None)
+        assert "flex" not in usage
+
+    def test_flex_call_reads_the_cache_and_gets_the_long_timeout(self):
+        client = self._client()
+
+        _, usage = self._run(client)
+
+        (config,) = self._configs(client)
+        assert (config.service_tier, config.http_options) == (ServiceTier.FLEX, FLEX_HTTP_OPTIONS)
+        assert config.cached_content == "cachedContents/abc"
+        assert (usage["flex"], usage["detection_cache"], usage["attempts"]) == (True, True, 1)
+
+    @pytest.mark.parametrize(
+        "error",
+        [BUSY, errors.ClientError(429, {"error": {"message": "Resource exhausted."}}), httpx.ReadTimeout("slow")],
+    )
+    def test_a_refused_flex_call_is_redone_once_on_standard_and_stays_on_the_cache(self, error):
+        client = self._client()
+        client.models.generate_content.side_effect = [error, client.models.generate_content.return_value]
+
+        _, usage = self._run(client)
+
+        flex, standard = self._configs(client)
+        assert flex.service_tier == ServiceTier.FLEX
+        assert (standard.service_tier, standard.http_options) == (None, None)
+        assert standard.cached_content == "cachedContents/abc"
+        assert (usage["flex"], usage["detection_cache"], usage["attempts"]) == (False, True, 2)
+
+    def test_flex_switched_off_by_the_caller_goes_straight_to_standard(self):
+        client = self._client()
+
+        _, usage = Stage1Executor.run(client, GeminiModel.GEMINI_3_8_FLASH, "T", {}, CACHEABLE_PROMPT_VERSION, flex=False)
+
+        (config,) = self._configs(client)
+        assert (config.service_tier, config.http_options) == (None, None)
+        assert (usage["flex"], usage["attempts"]) == (False, 1)
+
+    def test_flex_without_the_cache_sends_the_whole_prompt(self, monkeypatch):
+        monkeypatch.delenv("STAGE1_DETECTION_CACHE")
+        client = self._client()
+        client.models.generate_content.side_effect = [self.BUSY, client.models.generate_content.return_value]
+
+        _, usage = self._run(client)
+
+        flex, standard = self._configs(client)
+        assert (flex.service_tier, flex.system_instruction, flex.cached_content) == (ServiceTier.FLEX, "system", None)
+        assert (standard.service_tier, standard.system_instruction) == (None, "system")
+        assert (usage["flex"], usage["detection_cache"], usage["attempts"]) == (False, False, 2)
+
+    def test_a_cache_refusal_on_flex_still_ends_uncached_on_standard(self):
+        client = self._client()
+        refused = errors.ClientError(403, {"error": {"message": "CachedContent not found (or permission denied)"}})
+        client.models.generate_content.side_effect = [refused, refused, client.models.generate_content.return_value]
+
+        _, usage = self._run(client)
+
+        assert [c.cached_content for c in self._configs(client)] == ["cachedContents/abc", "cachedContents/abc", None]
+        assert (usage["flex"], usage["detection_cache"], usage["attempts"]) == (False, False, 3)
 
 
 class TestGeminiTimestampTranscriptionGenerator:
