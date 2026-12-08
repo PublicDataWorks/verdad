@@ -79,6 +79,8 @@ STAGE3_REPEAT_DEDUP_ENV = "STAGE3_REPEAT_DEDUP"
 STAGE3_SERVICE_TIER_ENV = "STAGE3_SERVICE_TIER"
 STAGE3_FLEX_RETRIES_ENV = "STAGE3_FLEX_RETRIES"
 STAGE3_FLEX_PAUSE_S_ENV = "STAGE3_FLEX_PAUSE_S"
+STAGE3_FLEX_HOLD_ENV = "STAGE3_FLEX_HOLD"
+STAGE3_FLEX_HOLD_MAX_H_ENV = "STAGE3_FLEX_HOLD_MAX_H"
 STAGE3_PREFETCH_SOURCES_ENV = "STAGE3_PREFETCH_SOURCES"
 STAGE3_PROMPT_CACHE_ENV = "STAGE3_PROMPT_CACHE"
 
@@ -325,6 +327,35 @@ def stage3_flex_options() -> Stage3FlexOptions:
     return Stage3FlexOptions(
         retries=int(retries), pause_s=_env_seconds(STAGE3_FLEX_PAUSE_S_ENV, STAGE3_FLEX_DEFAULTS.pause_s)
     )
+
+
+@dataclass(frozen=True)
+class Stage3FlexHold:
+    mode: str
+    max_h: int
+
+
+STAGE3_FLEX_HOLD_MODES = ("half", "all")
+# The reserve RPC holds only clips aired in the last 24 h, so the cap stays well under that.
+STAGE3_FLEX_HOLD_CAP_LIMIT = 20
+
+
+def stage3_flex_hold() -> Stage3FlexHold | None:
+    """STAGE3_FLEX_HOLD=half|all: a clip Flex refuses on its first call waits in the queue for Flex, up to
+    STAGE3_FLEX_HOLD_MAX_H hours after airing (VER-499). None when off or when Stage 3 is not on Flex."""
+    mode = (_env(STAGE3_FLEX_HOLD_ENV) or "off").lower()
+    if mode == "off":
+        return None
+    if mode not in STAGE3_FLEX_HOLD_MODES:
+        raise ValueError(f"{STAGE3_FLEX_HOLD_ENV}={mode!r}; expected off, half or all")
+    max_h = _env(STAGE3_FLEX_HOLD_MAX_H_ENV) or "16"
+    if not max_h.isdecimal() or not 0 < int(max_h) < STAGE3_FLEX_HOLD_CAP_LIMIT:
+        raise ValueError(
+            f"{STAGE3_FLEX_HOLD_MAX_H_ENV}={max_h!r}; expected whole hours from 1 to {STAGE3_FLEX_HOLD_CAP_LIMIT - 1}"
+        )
+    if stage3_service_tier() is None:
+        return None
+    return Stage3FlexHold(mode=mode, max_h=int(max_h))
 
 
 def stage3_prefetch_sources() -> bool:

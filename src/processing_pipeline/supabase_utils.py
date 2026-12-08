@@ -71,8 +71,11 @@ class SupabaseClient:
     def get_a_new_stage_1_llm_response_and_reserve_it(self):
         return self._reserve_work("fetch_a_new_stage_1_llm_response_and_reserve_it")
 
-    def get_a_new_snippet_and_reserve_it(self, flow_run_id=None):
-        params = {"p_flow_run_id": str(flow_run_id)} if flow_run_id else None
+    def get_a_new_snippet_and_reserve_it(self, flow_run_id=None, flex_hold=None, gate_closed=False):
+        params = {"p_flow_run_id": str(flow_run_id)} if flow_run_id else {}
+        if flex_hold:
+            # Only with the Flex hold on: the function before migration 20261208100000 rejects these (VER-499)
+            params |= {"p_hold_mode": flex_hold.mode, "p_hold_max_h": flex_hold.max_h, "p_gate_closed": gate_closed}
         return self._reserve_work("fetch_a_new_snippet_and_reserve_it", params)
 
     def release_flow_run_snippets(self, flow_run_id, count_attempt):
