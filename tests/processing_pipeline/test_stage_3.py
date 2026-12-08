@@ -1,4 +1,5 @@
 import asyncio
+import copy
 import json
 import os
 from collections import defaultdict
@@ -406,6 +407,12 @@ class TestStage3:
         assert stage_1_excerpt(sample_snippet) == "Test transcription"
         # Reading the excerpt must not consume the flagged snippet get_metadata needs later
         assert get_metadata(sample_snippet)["transcription"] == "Test transcription"
+
+    def test_stage_1_token_usage_changes_nothing_stage_3_reads(self, sample_snippet):
+        expected = (get_metadata(copy.deepcopy(sample_snippet)), stage_1_excerpt(sample_snippet))
+        sample_snippet["stage_1_llm_response"]["detection_result"]["token_usage"] = {"prompt_token_count": 10455}
+
+        assert (get_metadata(sample_snippet), stage_1_excerpt(sample_snippet)) == expected
 
     def test_stage_1_excerpt_missing(self, sample_snippet):
         sample_snippet["id"] = "other-id"

@@ -104,7 +104,7 @@ def mock_gemini_client():
     """Mock the genai.Client the flows build from GOOGLE_GEMINI_KEY"""
     with patch("processing_pipeline.stage_1.flows.genai") as mock_genai:
         client = Mock()
-        client.models.generate_content.return_value.parsed = {"flagged_snippets": []}
+        client.models.generate_content.return_value = Mock(parsed={"flagged_snippets": []}, usage_metadata=None)
         mock_genai.Client.return_value = client
         yield client
 
@@ -219,7 +219,10 @@ class TestDetectionFunctions:
     def test_disinformation_detection_success(self):
         gemini_client = Mock()
         with patch("processing_pipeline.stage_1.tasks.Stage1Executor") as mock_executor:
-            mock_executor.run.return_value = {"flagged_snippets": [{"transcription": "Test snippet"}]}
+            mock_executor.run.return_value = (
+                {"flagged_snippets": [{"transcription": "Test snippet"}]},
+                {"prompt_token_count": 10455},
+            )
 
             result = disinformation_detection_with_gemini(
                 gemini_client,
@@ -233,6 +236,7 @@ class TestDetectionFunctions:
         # Every flagged snippet gets a uuid that later stages key on
         assert len(result["flagged_snippets"]) == 1
         uuid.UUID(result["flagged_snippets"][0]["uuid"])
+        assert result["token_usage"] == {"prompt_token_count": 10455}
         mock_executor.run.assert_called_once_with(
             gemini_client=gemini_client,
             model_name=GeminiModel.GEMINI_2_5_FLASH,
@@ -267,7 +271,7 @@ class TestStage1Executor:
     def test_run_success(self):
         client = self._client(parsed={"flagged_snippets": []})
 
-        result = Stage1Executor.run(
+        result, _ = Stage1Executor.run(
             gemini_client=client,
             model_name=GeminiModel.GEMINI_2_5_FLASH,
             timestamped_transcription="Test transcription",
@@ -332,6 +336,26 @@ class TestStage1Executor:
             HarmCategory.HARM_CATEGORY_CIVIC_INTEGRITY,
         }
         assert all(setting.threshold == HarmBlockThreshold.BLOCK_NONE for setting in safety_settings)
+
+    def test_run_returns_the_token_usage_of_the_detection_call(self):
+        client = self._client(parsed={"flagged_snippets": []})
+        client.models.generate_content.return_value.usage_metadata = GenerateContentResponseUsageMetadata(
+            prompt_token_count=10455, thoughts_token_count=210, candidates_token_count=85, total_token_count=10750
+        )
+
+        _, usage = Stage1Executor.run(client, GeminiModel.GEMINI_2_5_FLASH, "T", {}, PROMPT_VERSION)
+
+        assert usage == {
+            "prompt_token_count": 10455,
+            "cached_content_token_count": 0,
+            "candidates_token_count": 85,
+            "thoughts_token_count": 210,
+            "tool_use_prompt_token_count": 0,
+            "total_token_count": 10750,
+            "model": GeminiModel.GEMINI_2_5_FLASH,
+            "detection_cache": False,
+            "attempts": 1,
+        }
 
     def test_run_logs_prompt_and_cached_token_counts(self, capsys):
         client = self._client(parsed={"flagged_snippets": []})
@@ -421,7 +445,7 @@ class TestStage1DetectionCache:
     def test_switch_on_caches_the_fixed_part_and_sends_the_rest(self):
         client = self._client()
 
-        assert self._run(client) == {"flagged_snippets": []}
+        assert self._run(client)[0] == {"flagged_snippets": []}
 
         _, cache_kwargs = client.caches.create.call_args
         assert cache_kwargs["model"] == GeminiModel.GEMINI_3_8_FLASH
@@ -454,7 +478,7 @@ class TestStage1DetectionCache:
         client = self._client()
         client.caches.create.side_effect = errors.ClientError(400, {"error": {"message": "too small"}})
 
-        assert self._run(client) == {"flagged_snippets": []}
+        assert self._run(client)[0] == {"flagged_snippets": []}
         self._run(client)
 
         assert client.caches.create.call_count == 1
@@ -463,7 +487,46 @@ class TestStage1DetectionCache:
         assert kwargs["config"].system_instruction == "system"
         assert kwargs["config"].cached_content is None
 
-    def test_cached_call_failure_runs_uncached_and_waits_before_the_next_try(self):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            errors.ServerError(503, {"error": {"message": "The model is overloaded."}}),
+            errors.ServerError(504, {"error": {"message": "Deadline expired."}}),
+            errors.ClientError(429, {"error": {"message": "Resource exhausted."}}),
+        ],
+    )
+    def test_transient_failure_of_a_cached_call_redoes_it_uncached_and_keeps_the_cache(self, error):
+        client = self._client()
+        ok = client.models.generate_content.return_value
+        client.models.generate_content.side_effect = [error, ok, ok]
+
+        self._run(client)
+        self._run(client)
+
+        assert client.caches.create.call_count == 1
+        _, redo, next_call = client.models.generate_content.call_args_list
+        assert redo.kwargs["contents"] == [self.WHOLE]
+        assert redo.kwargs["config"].cached_content is None
+        assert next_call.kwargs["config"].cached_content == "cachedContents/abc"
+
+    def test_token_usage_says_the_call_ran_on_the_cache(self):
+        _, usage = self._run(self._client())
+
+        assert (usage["detection_cache"], usage["attempts"]) == (True, 1)
+
+    def test_token_usage_counts_the_failed_cached_call_as_an_attempt(self):
+        client = self._client()
+        ok = client.models.generate_content.return_value
+        client.models.generate_content.side_effect = [
+            errors.ServerError(503, {"error": {"message": "The model is overloaded."}}),
+            ok,
+        ]
+
+        _, usage = self._run(client)
+
+        assert (usage["detection_cache"], usage["attempts"]) == (False, 2)
+
+    def test_cache_refused_by_gemini_runs_uncached_and_waits_before_the_next_try(self):
         client = self._client()
         ok = client.models.generate_content.return_value
         client.models.generate_content.side_effect = [
@@ -472,7 +535,7 @@ class TestStage1DetectionCache:
             ok,
         ]
 
-        assert self._run(client) == {"flagged_snippets": []}
+        assert self._run(client)[0] == {"flagged_snippets": []}
         self._run(client)
 
         assert client.caches.create.call_count == 1
