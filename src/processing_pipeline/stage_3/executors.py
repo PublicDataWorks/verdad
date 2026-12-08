@@ -2,6 +2,7 @@ import asyncio
 import json
 import time
 from collections import Counter
+from dataclasses import dataclass
 from http import HTTPStatus
 
 from google import genai
@@ -98,6 +99,39 @@ class FlexBreaker:
 FLEX_BREAKER = FlexBreaker()
 FLEX_RETRY_DELAY_S = 15
 FLEX_RETRY_MAX_DELAY_S = 120
+FLEX_GATE_S = 900
+
+
+class FlexHold(Exception):
+    """Flex refused the first call of a clip that may wait; the clip goes back to New unpaid (VER-499)."""
+
+
+class FlexGate:
+    """Process-wide: closed for FLEX_GATE_S after Flex refuses a first call and while FLEX_BREAKER pauses.
+    While closed, the loop claims no clip that may wait (STAGE3_FLEX_HOLD)."""
+
+    def __init__(self):
+        self.closed_until = 0.0
+
+    def close(self) -> None:
+        print(f"Flex gate closed for {FLEX_GATE_S // 60} min")
+        self.closed_until = time.monotonic() + FLEX_GATE_S
+
+    def closed(self) -> bool:
+        return time.monotonic() < self.closed_until or not FLEX_BREAKER.allows()
+
+
+FLEX_GATE = FlexGate()
+
+
+@dataclass(frozen=True)
+class HoldState:
+    """One clip under STAGE3_FLEX_HOLD. ``wait``: throw it back when Flex refuses its first call."""
+
+    arm: bool
+    age_h: float
+    capped: bool
+    wait: bool
 
 
 def flex_at_capacity(e: Exception) -> bool:
@@ -171,6 +205,7 @@ class Stage3Executor:
         prefetched_sources: list[dict] | None = None,
         flex: Stage3FlexOptions = STAGE3_FLEX_DEFAULTS,
         cache_prompt: bool = False,
+        hold: HoldState | None = None,
     ):
         """
         Main execution method for Stage 3 analysis.
@@ -185,6 +220,7 @@ class Stage3Executor:
             metadata: Metadata dictionary for the audio clip
             prompt_version: The prompt version to use for analysis
             cache_prompt: read the fixed prompt from the shared explicit cache on the first model call (VER-493)
+            hold: the clip's Flex hold state, stored in the token usage; may raise ``FlexHold`` when it says wait
 
         Returns:
             dict: Structured and validated analysis output
@@ -214,6 +250,9 @@ class Stage3Executor:
         uploaded_audio_file = gemini_client.files.upload(file=audio_file)
 
         usage: dict = {}
+        if hold:
+            # A dict, so the int-only counters below leave it out.
+            usage["hold"] = {"arm": hold.arm, "age_h": round(hold.age_h, 1), "capped": hold.capped}
         try:
             while uploaded_audio_file.state.name == "PROCESSING":
                 print("Processing the uploaded audio file...")
@@ -232,6 +271,7 @@ class Stage3Executor:
                 usage=usage,
                 flex=flex,
                 fixed_prompt=prompt_version["user_prompt"] if cache_prompt else None,
+                hold=hold,
             )
 
             # Validate with Pydantic, fall back to schema restructuring
@@ -298,6 +338,7 @@ class Stage3Executor:
         usage: dict | None = None,
         flex: Stage3FlexOptions = STAGE3_FLEX_DEFAULTS,
         fixed_prompt: str | None = None,
+        hold: HoldState | None = None,
     ):
         """
         Analyze using the GenAI SDK with web search tools.
@@ -328,6 +369,8 @@ class Stage3Executor:
         if service_tier:
             usage |= {"flex_turns": 0, "flex_drops": 0}
             if not FLEX_BREAKER.allows():
+                if hold and hold.wait:
+                    raise FlexHold("Flex breaker paused")
                 service_tier = None
 
         tools = offered_tools()
@@ -408,6 +451,11 @@ class Stage3Executor:
                         print(f"Flex at capacity; retrying in {delay} s ({flex_retries_left} retries left)")
                         await asyncio.sleep(delay)
                         continue
+                    # Only a refusal holds: a clip that fails another way every time would stall the hold arm.
+                    if hold and turn == 0 and flex_at_capacity(e):
+                        FLEX_GATE.close()
+                        if hold.wait:
+                            raise FlexHold(f"Flex refused the first call: {e}") from e
                     # Flex is best-effort; one drop moves the rest of this analysis to standard so it can't stall.
                     print(f"Flex call dropped ({type(e).__name__}: {e}); continuing on the standard tier")
                     usage["flex_drops"] += 1

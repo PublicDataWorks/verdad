@@ -1035,6 +1035,20 @@ class TestStage3:
         assert token_usage["cached_content_token_count"] == 32_000
         assert token_usage["prompt_token_count"] == 40_000
 
+    def test_stage_3_executor_stores_the_flex_hold_record_outside_the_counters(self, mock_gemini_client):
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
+        mock_gemini_client.aio.models.generate_content.side_effect = [
+            model_response('{"test": "response"}'),
+            restructure_response,
+        ]
+        hold = executors.HoldState(arm=True, age_h=13.24, capped=False, wait=True)
+
+        result = self._run_executor(mock_gemini_client, hold=hold)
+
+        token_usage = json.loads(result["grounding_metadata"])["token_usage"]
+        assert token_usage["hold"] == {"arm": True, "age_h": 13.2, "capped": False}
+        assert "hold" not in result["usage"]
+
     def test_stage_3_executor_stores_restructure_tokens_apart_from_the_analysis_sums(self, mock_gemini_client):
         analysis_response = model_response('{"test": "response"}')
         analysis_response.usage_metadata = GenerateContentResponseUsageMetadata(prompt_token_count=40_000)
