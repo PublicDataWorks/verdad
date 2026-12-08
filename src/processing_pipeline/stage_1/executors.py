@@ -18,7 +18,7 @@ from pydub import AudioSegment
 
 from processing_pipeline.gemini_retry import is_transient
 from processing_pipeline.model_config import ModelName, stage1_detection_cache, thinking_config
-from processing_pipeline.processing_utils import get_safety_settings
+from processing_pipeline.processing_utils import get_safety_settings, usage_metadata_to_dict
 from utils import optional_task
 
 _DETECTION_PLACEHOLDERS = ("{kb_context}", "{metadata}", "{timestamped_transcription}")
@@ -167,7 +167,7 @@ class Stage1Executor:
         metadata: dict,
         prompt_version: dict,
         kb_context: str | None = None,
-    ):
+    ) -> tuple[dict, dict]:
         values = dict(
             kb_context=kb_context,
             metadata=json.dumps(metadata, indent=2),
@@ -189,8 +189,10 @@ class Stage1Executor:
             )
 
         result = None
+        attempts = 0
         cached = _detection_cache(gemini_client, model_name, prompt_version) if stage1_detection_cache() else None
         if cached:
+            attempts += 1
             try:
                 result = generate(cached[1], cached_content=cached[0])
             except errors.APIError as e:
@@ -198,17 +200,16 @@ class Stage1Executor:
                 # A passing 503 or 429 says nothing about the cache; only a refusal turns it off.
                 if isinstance(e, errors.ClientError) and not is_transient(e):
                     _stop_using_detection_cache(cached[0])
-        if result is None:
+        on_cache = result is not None
+        if not on_cache:
+            attempts += 1
             result = generate(prompt_version["user_prompt"], system_instruction=prompt_version["system_instruction"])
 
-        usage = result.usage_metadata
-        prompt_tokens = getattr(usage, "prompt_token_count", None) or 0
-        cached_tokens = getattr(usage, "cached_content_token_count", None) or 0
-        thoughts_tokens = getattr(usage, "thoughts_token_count", None) or 0
-        output_tokens = getattr(usage, "candidates_token_count", None) or 0
+        usage = usage_metadata_to_dict(result.usage_metadata)
         print(
-            f"Detection token usage: prompt={prompt_tokens} cached={cached_tokens} "
-            f"thoughts={thoughts_tokens} output={output_tokens}"
+            f"Detection token usage: prompt={usage['prompt_token_count']} "
+            f"cached={usage['cached_content_token_count']} "
+            f"thoughts={usage['thoughts_token_count']} output={usage['candidates_token_count']}"
         )
 
         if not result.parsed:
@@ -221,7 +222,7 @@ class Stage1Executor:
             print(f"Response finish reason: {finish_reason}")
             raise ValueError("No response from Gemini.")
 
-        return result.parsed
+        return result.parsed, usage | {"model": model_name, "detection_cache": on_cache, "attempts": attempts}
 
 
 class GeminiTimestampTranscriptionGenerator:

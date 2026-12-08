@@ -448,7 +448,9 @@ class TestEndToEnd:
         }
 
     def _run(self, gemini_client, sample_audio_file, detection_outputs):
-        gemini_client.models.generate_content.side_effect = [Mock(parsed=o) for o in detection_outputs]
+        gemini_client.models.generate_content.side_effect = [
+            Mock(parsed=o, usage_metadata=None) for o in detection_outputs
+        ]
         supabase = Mock()
         with (
             patch(
@@ -522,6 +524,7 @@ class TestEndToEnd:
         gemini_client.models.generate_content.assert_called_once()
         stored = supabase.insert_stage_1_llm_response.call_args.kwargs
         assert stored["initial_detection_result"] is None
+        assert stored["detection_result"]["token_usage"]["attempts"] == 1
         snippet = stored["detection_result"]["flagged_snippets"][0]
         assert (snippet["start_time"], snippet["end_time"]) == ("01:00", "01:20")  # anchoring is off
         assert "llm_start_time" not in snippet
@@ -530,9 +533,10 @@ class TestEndToEnd:
 class TestAnchoringInDetection:
     def _detect(self, words, start="01:00", end="01:20"):
         with patch(f"{TASKS}.Stage1Executor") as executor:
-            executor.run.return_value = {
-                "flagged_snippets": [{"start_time": start, "end_time": end, "transcription": CLAIM}]
-            }
+            executor.run.return_value = (
+                {"flagged_snippets": [{"start_time": start, "end_time": end, "transcription": CLAIM}]},
+                {},
+            )
             return disinformation_detection_with_gemini(
                 Mock(), "[01:00] ...", {}, PROMPT_VERSION, GeminiModel.GEMINI_2_5_FLASH, words=words
             )["flagged_snippets"][0]
@@ -617,9 +621,10 @@ class TestFlowStart:
             supabase = supabase_cls.return_value
             supabase.get_active_prompt.return_value = PROMPT_VERSION
             supabase.get_stage_1_llm_response_by_id.return_value = response
-            genai.Client.return_value.models.generate_content.return_value.parsed = {
-                "flagged_snippets": [{"start_time": "01:00", "end_time": "01:20", "transcription": CLAIM}]
-            }
+            genai.Client.return_value.models.generate_content.return_value = Mock(
+                parsed={"flagged_snippets": [{"start_time": "01:00", "end_time": "01:20", "transcription": CLAIM}]},
+                usage_metadata=None,
+            )
             redo_main_detection([7])
 
         (_, detection_result), _ = supabase.update_stage_1_llm_response_detection_result.call_args

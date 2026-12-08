@@ -173,7 +173,8 @@ class TestStage2:
         with pytest.raises(ValueError):
             ensure_correct_timestamps(audio, invalid_snippets)
 
-    def test_process_llm_response(self, mock_supabase_client, sample_audio_file):
+    @pytest.mark.parametrize("stage_1_extras", [{}, {"token_usage": {"prompt_token_count": 10455, "attempts": 1}}])
+    def test_process_llm_response(self, mock_supabase_client, sample_audio_file, stage_1_extras):
         """Test processing LLM response"""
         snippet_file = "snippet_test-id.mp3"  # Expected snippet file name
         llm_response = {
@@ -189,7 +190,8 @@ class TestStage2:
                         "start_time": "00:00",
                         "end_time": "00:10"
                     }
-                ]
+                ],
+                **stage_1_extras,
             }
         }
 
@@ -209,6 +211,7 @@ class TestStage2:
                     context_after_seconds=5
                 )
 
+                mock_supabase_client.insert_snippet.assert_called_once()
                 mock_supabase_client.set_stage_1_llm_response_status.assert_called_with(1, "Processed")
         finally:
             # Clean up any potentially created snippet files

@@ -264,7 +264,7 @@ def disinformation_detection_with_gemini(
     if not gemini_client:
         raise ValueError("Gemini client is not provided")
 
-    response = Stage1Executor.run(
+    response, token_usage = Stage1Executor.run(
         gemini_client=gemini_client,
         model_name=model_name,
         timestamped_transcription=timestamped_transcription,
@@ -272,6 +272,7 @@ def disinformation_detection_with_gemini(
         prompt_version=prompt_version,
         kb_context=kb_context,
     )
+    response["token_usage"] = token_usage
     flagged_snippets = response["flagged_snippets"]
 
     # Generate a uuid for each flagged snippet
