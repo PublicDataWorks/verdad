@@ -168,6 +168,7 @@ class Stage1Executor:
         metadata: dict,
         prompt_version: dict,
         kb_context: str | None = None,
+        flex: bool = True,
     ) -> tuple[dict, dict]:
         values = dict(
             kb_context=kb_context,
@@ -193,15 +194,15 @@ class Stage1Executor:
         attempts = 0
         cached = _detection_cache(gemini_client, model_name, prompt_version) if stage1_detection_cache() else None
 
-        def on_the_cache(**flex):
-            return generate(cached[1], cached_content=cached[0], **flex)
+        def on_the_cache(**tier_options):
+            return generate(cached[1], cached_content=cached[0], **tier_options)
 
-        def uncached(**flex):
+        def uncached(**tier_options):
             system_instruction = prompt_version["system_instruction"]
-            return generate(prompt_version["user_prompt"], system_instruction=system_instruction, **flex)
+            return generate(prompt_version["user_prompt"], system_instruction=system_instruction, **tier_options)
 
         tier = stage1_service_tier()
-        if tier:
+        if tier and flex:
             attempts += 1
             try:
                 result = (on_the_cache if cached else uncached)(service_tier=tier, http_options=FLEX_HTTP_OPTIONS)

@@ -246,7 +246,19 @@ class TestDetectionFunctions:
             metadata={"station": "test"},
             prompt_version=PROMPT_VERSION,
             kb_context="kb",
+            flex=True,
         )
+
+    def test_a_prefect_retry_of_the_detection_task_skips_flex(self):
+        with (
+            patch("processing_pipeline.stage_1.tasks.Stage1Executor") as mock_executor,
+            patch("processing_pipeline.stage_1.tasks.task_run", Mock(run_count=2)),
+        ):
+            mock_executor.run.return_value = ({"flagged_snippets": []}, {})
+
+            disinformation_detection_with_gemini(Mock(), "T", {}, PROMPT_VERSION, GeminiModel.GEMINI_2_5_FLASH)
+
+        assert mock_executor.run.call_args.kwargs["flex"] is False
 
     def test_disinformation_detection_requires_client(self):
         with pytest.raises(ValueError, match="Gemini client is not provided"):
@@ -607,6 +619,15 @@ class TestStage1DetectionFlex:
         assert (standard.service_tier, standard.http_options) == (None, None)
         assert standard.cached_content == "cachedContents/abc"
         assert (usage["flex"], usage["detection_cache"], usage["attempts"]) == (False, True, 2)
+
+    def test_flex_switched_off_by_the_caller_goes_straight_to_standard(self):
+        client = self._client()
+
+        _, usage = Stage1Executor.run(client, GeminiModel.GEMINI_3_8_FLASH, "T", {}, CACHEABLE_PROMPT_VERSION, flex=False)
+
+        (config,) = self._configs(client)
+        assert (config.service_tier, config.http_options) == (None, None)
+        assert (usage["flex"], usage["attempts"]) == (False, 1)
 
     def test_flex_without_the_cache_sends_the_whole_prompt(self, monkeypatch):
         monkeypatch.delenv("STAGE1_DETECTION_CACHE")

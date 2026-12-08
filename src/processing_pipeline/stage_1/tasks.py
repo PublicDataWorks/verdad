@@ -7,7 +7,7 @@ import uuid
 
 from google import genai
 from openai import OpenAI
-from prefect.runtime import flow_run
+from prefect.runtime import flow_run, task_run
 
 from processing_pipeline.constants import ProcessingStatus
 from processing_pipeline.model_config import (
@@ -271,6 +271,8 @@ def disinformation_detection_with_gemini(
         metadata=metadata,
         prompt_version=prompt_version,
         kb_context=kb_context,
+        # A Prefect retry of this task must not wait on Flex again (run_count is 0 without Prefect).
+        flex=task_run.run_count <= 1,
     )
     response["token_usage"] = token_usage
     flagged_snippets = response["flagged_snippets"]
