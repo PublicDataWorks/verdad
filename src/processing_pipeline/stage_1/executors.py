@@ -16,6 +16,7 @@ from google.genai.types import (
 from prefect.tasks import exponential_backoff
 from pydub import AudioSegment
 
+from processing_pipeline.gemini_retry import is_transient
 from processing_pipeline.model_config import ModelName, stage1_detection_cache, thinking_config
 from processing_pipeline.processing_utils import get_safety_settings
 from utils import optional_task
@@ -194,7 +195,9 @@ class Stage1Executor:
                 result = generate(cached[1], cached_content=cached[0])
             except errors.APIError as e:
                 print(f"Detection call on the cache failed ({type(e).__name__}: {e}); running uncached")
-                _stop_using_detection_cache(cached[0])
+                # A passing 503 or 429 says nothing about the cache; only a refusal turns it off.
+                if isinstance(e, errors.ClientError) and not is_transient(e):
+                    _stop_using_detection_cache(cached[0])
         if result is None:
             result = generate(prompt_version["user_prompt"], system_instruction=prompt_version["system_instruction"])
 

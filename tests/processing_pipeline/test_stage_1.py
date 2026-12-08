@@ -463,7 +463,29 @@ class TestStage1DetectionCache:
         assert kwargs["config"].system_instruction == "system"
         assert kwargs["config"].cached_content is None
 
-    def test_cached_call_failure_runs_uncached_and_waits_before_the_next_try(self):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            errors.ServerError(503, {"error": {"message": "The model is overloaded."}}),
+            errors.ServerError(504, {"error": {"message": "Deadline expired."}}),
+            errors.ClientError(429, {"error": {"message": "Resource exhausted."}}),
+        ],
+    )
+    def test_transient_failure_of_a_cached_call_redoes_it_uncached_and_keeps_the_cache(self, error):
+        client = self._client()
+        ok = client.models.generate_content.return_value
+        client.models.generate_content.side_effect = [error, ok, ok]
+
+        self._run(client)
+        self._run(client)
+
+        assert client.caches.create.call_count == 1
+        _, redo, next_call = client.models.generate_content.call_args_list
+        assert redo.kwargs["contents"] == [self.WHOLE]
+        assert redo.kwargs["config"].cached_content is None
+        assert next_call.kwargs["config"].cached_content == "cachedContents/abc"
+
+    def test_cache_refused_by_gemini_runs_uncached_and_waits_before_the_next_try(self):
         client = self._client()
         ok = client.models.generate_content.return_value
         client.models.generate_content.side_effect = [
