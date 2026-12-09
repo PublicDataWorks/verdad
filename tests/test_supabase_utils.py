@@ -979,6 +979,15 @@ class TestReserveWorkTransientErrors:
 
         assert supabase_client.get_a_new_snippet_and_reserve_it() is None
 
+    @pytest.mark.parametrize("status", ["521", "523", "525", "526", "530"])
+    def test_cloudflare_origin_unreachable_reads_as_no_work(self, supabase_client, status):
+        # postgrest 2.34 reports the gateway status as a string code.
+        supabase_client.client.rpc.return_value.execute.side_effect = APIError(
+            {"code": status, "message": f"Request failed with status {status}"}
+        )
+
+        assert supabase_client.get_a_ready_for_review_snippet_and_reserve_it() is None
+
     @pytest.mark.parametrize(
         "error",
         [

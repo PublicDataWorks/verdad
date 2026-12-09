@@ -693,9 +693,9 @@ refuses the production project unless `--allow-production` is passed.
 - **The web researcher's first model turn is forced to be a `searxng_web_search` call** (VER-406, `force_first_search`
   in `stage_4/agents.py`): on Flash the agent otherwise skipped the tools in about half of the reviews and narrated a
   search report from memory. After one tool answer the model chooses freely again.
-- **A transient DB error on the fetch-work RPC no longer kills the stage loop** (VER-378): statement timeout
+- **A transient DB error on the fetch-work RPC no longer kills the stage loop** (VER-378, VER-494): statement timeout
   (`57014`), lock/deadlock, server restart (`57P01`-`57P03`), any class-08 connection error, PostgREST's own
-  `PGRST000`-`PGRST002` (cannot reach Postgres / schema cache reloading after DDL) or gateway 502/503/504/520/522/524
+  `PGRST000`-`PGRST002` (cannot reach Postgres / schema cache reloading after DDL) or gateway 502/503/504/520-526/530
   reads as "no work" and the loop
   retries after its 60 s sleep; before, the run failed and the stage sat idle until the next cron tick. Any other
   error (a 500 included) still fails the run. Production DDL still pushes the pipeline's queries past their

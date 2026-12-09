@@ -28,6 +28,12 @@ TRANSIENT_CODES = {
     "520",
     "522",
     "524",
+    # Cloudflare could not connect to the origin, so the call never ran. 527 is out: Cloudflare no longer lists it.
+    "521",
+    "523",
+    "525",
+    "526",
+    "530",
 }
 TRANSIENT_CODE_PREFIXES = ("08",)
 TRANSIENT_HTTP_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
