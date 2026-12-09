@@ -1,6 +1,7 @@
 import os
 import time
 import boto3
+from botocore.exceptions import ClientError
 from prefect.task_runners import ConcurrentTaskRunner
 from processing_pipeline.supabase_utils import SupabaseClient
 from utils import optional_flow
@@ -14,6 +15,7 @@ from processing_pipeline.stage_2.tasks import (
     delete_snippet_from_r2,
     delete_snippet_from_supabase,
     reset_status_of_stage_1_llm_response,
+    mark_llm_response_as_error,
 )
 
 
@@ -37,21 +39,30 @@ def audio_clipping(context_before_seconds, context_after_seconds, repeat):
         )  # TODO: Retry failed llm responses (Error)
 
         if llm_response:
-            local_file = download_audio_file_from_s3(s3_client, R2_BUCKET_NAME, llm_response["audio_file"]["file_path"])
+            try:
+                local_file = download_audio_file_from_s3(
+                    s3_client, R2_BUCKET_NAME, llm_response["audio_file"]["file_path"]
+                )
+            except ClientError as e:
+                # Only a missing file is final; an R2 outage must end the run so that waiting rows stay New
+                if e.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 404:
+                    raise
+                print(f"The audio file of llm response {llm_response['id']} is missing: {e}")
+                mark_llm_response_as_error(supabase_client, llm_response["id"], e)
+            else:
+                # Process the stage-1 LLM response
+                process_llm_response(
+                    supabase_client,
+                    llm_response,
+                    local_file,
+                    s3_client,
+                    R2_BUCKET_NAME,
+                    context_before_seconds,
+                    context_after_seconds,
+                )
 
-            # Process the stage-1 LLM response
-            process_llm_response(
-                supabase_client,
-                llm_response,
-                local_file,
-                s3_client,
-                R2_BUCKET_NAME,
-                context_before_seconds,
-                context_after_seconds,
-            )
-
-            print(f"Delete the downloaded audio file: {local_file}")
-            os.remove(local_file)
+                print(f"Delete the downloaded audio file: {local_file}")
+                os.remove(local_file)
 
         # Stop the flow if it should not be repeated
         if not repeat:

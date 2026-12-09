@@ -1,6 +1,7 @@
 import os
 from unittest.mock import Mock, call, patch
 import pytest
+from botocore.exceptions import ClientError
 from processing_pipeline.stage_2.tasks import clamp_to_audio
 from processing_pipeline.stage_2 import (
     fetch_a_new_stage_1_llm_response_from_supabase,
@@ -27,6 +28,7 @@ class TestStage2:
             mock_client = Mock()
             # Set up default return values
             mock_client.get_a_new_stage_1_llm_response_and_reserve_it.return_value = None
+            mock_client.get_snippets_by_ids.return_value = []
             MockSupabaseClient.return_value = mock_client
             yield mock_client
 
@@ -349,6 +351,43 @@ class TestStage2:
                 "path.mp3"
             )
 
+    @staticmethod
+    def _s3_error(http_status, code, operation):
+        response = {"Error": {"Code": code, "Message": code}, "ResponseMetadata": {"HTTPStatusCode": http_status}}
+        return ClientError(response, operation)
+
+    @patch('time.sleep')
+    def test_audio_clipping_flow_marks_a_missing_audio_file_as_error_and_goes_on(
+        self, mock_sleep, mock_supabase_client, mock_s3_client
+    ):
+        mock_supabase_client.get_a_new_stage_1_llm_response_and_reserve_it.side_effect = [
+            {"id": 1, "audio_file": {"file_path": "test/missing.mp3"}},
+            {"id": 2, "audio_file": {"file_path": "test/path.mp3"}},
+            Exception("Test complete"),
+        ]
+        missing = self._s3_error(404, "404", "HeadObject")
+        mock_s3_client.download_file.side_effect = [missing, None]
+
+        with patch('os.remove'), patch('processing_pipeline.stage_2.flows.process_llm_response') as mock_process:
+            with pytest.raises(Exception, match="Test complete"):
+                audio_clipping(context_before_seconds=5, context_after_seconds=5, repeat=True)
+
+        mock_supabase_client.set_stage_1_llm_response_status.assert_called_once_with(1, "Error", str(missing))
+        assert [c.args[1]["id"] for c in mock_process.call_args_list] == [2]
+
+    def test_audio_clipping_flow_still_fails_on_any_other_download_error(self, mock_supabase_client, mock_s3_client):
+        mock_supabase_client.get_a_new_stage_1_llm_response_and_reserve_it.return_value = {
+            "id": 1,
+            "audio_file": {"file_path": "test/path.mp3"},
+        }
+        mock_s3_client.download_file.side_effect = self._s3_error(503, "ServiceUnavailable", "GetObject")
+
+        # an R2 outage must not turn waiting rows into Error: the run ends and they stay New
+        with pytest.raises(ClientError):
+            audio_clipping(context_before_seconds=5, context_after_seconds=5, repeat=False)
+
+        mock_supabase_client.set_stage_1_llm_response_status.assert_not_called()
+
     def test_undo_audio_clipping(self, mock_supabase_client, mock_s3_client):
         """Test undoing audio clipping"""
         stage_1_llm_response = {
@@ -515,9 +554,10 @@ class TestWordTimeClipping:
             },
         }
 
-    def _run(self, local_file):
+    def _run(self, local_file, existing_ids=(), s3_client=None):
         supabase_client = Mock()
-        s3_client = Mock()
+        supabase_client.get_snippets_by_ids.return_value = [{"id": snippet_id} for snippet_id in existing_ids]
+        s3_client = s3_client or Mock()
         process_llm_response(
             supabase_client=supabase_client,
             llm_response=self._response(),
@@ -580,3 +620,41 @@ class TestWordTimeClipping:
         supabase_client.set_stage_1_llm_response_status.assert_called_with(
             7, "Error", "STAGE2_CONTEXT_BEFORE_S='ninety'; expected a number of seconds"
         )
+
+    def test_rerun_of_a_partly_clipped_response_clips_only_the_missing_snippets(self, minute_of_audio):
+        s3_client = Mock()
+
+        supabase_client, inserted = self._run(minute_of_audio, existing_ids=["anchored"], s3_client=s3_client)
+
+        assert set(inserted) == {"plain"}
+        assert s3_client.upload_file.call_count == 1
+        supabase_client.get_snippets_by_ids.assert_called_once_with(ids=["anchored", "plain"], select="id, file_path")
+        supabase_client.set_stage_1_llm_response_status.assert_called_with(7, "Processed")
+
+    def test_rerun_of_a_fully_clipped_response_is_processed_without_clipping(self, minute_of_audio):
+        s3_client = Mock()
+
+        supabase_client, inserted = self._run(minute_of_audio, existing_ids=["anchored", "plain"], s3_client=s3_client)
+
+        assert inserted == {}
+        s3_client.upload_file.assert_not_called()
+        supabase_client.set_stage_1_llm_response_status.assert_called_with(7, "Processed")
+
+    def test_clipped_snippets_are_not_validated_again(self, test_data_dir, monkeypatch):
+        monkeypatch.chdir(test_data_dir)
+        # 15 s of audio: both snippets start past its end, which fails validation for a snippet still to clip
+        path = os.path.join(test_data_dir, "radio_station_short.mp3")
+        AudioSegment.silent(duration=15000).export(path, format="mp3")
+
+        supabase_client, _ = self._run(path, existing_ids=["anchored", "plain"])
+
+        supabase_client.set_stage_1_llm_response_status.assert_called_with(7, "Processed")
+
+    def test_response_without_flagged_snippets_skips_the_snippet_lookup(self, minute_of_audio):
+        supabase_client = Mock()
+        llm_response = {**self._response(), "detection_result": {"flagged_snippets": []}}
+
+        process_llm_response(supabase_client, llm_response, minute_of_audio, Mock(), "bucket", 10, 5)
+
+        supabase_client.get_snippets_by_ids.assert_not_called()
+        supabase_client.set_stage_1_llm_response_status.assert_called_with(7, "Processed")
