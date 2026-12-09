@@ -590,6 +590,21 @@ refuses the production project unless `--allow-production` is passed.
   SELECT status, count(*), min(recorded_at), max(recorded_at) FROM public.audio_files
   WHERE status IN ('New', 'Processing') GROUP BY status;
   ```
+
+  Stage 2 rows (`stage_1_llm_responses`) are swept by `sweep_stuck_stage_1_llm_responses` (hourly at :45, VER-504)
+  once migration `20261209100000` is applied: a `Processing` row stuck 2 h to 7 days goes back to `New` and counts
+  in `stage_1_llm_responses.retry_attempts`; the next time it sticks it goes to `Error` ("Stuck in Processing again
+  after 1 requeue(s)"). The cap is 1 because production has one Stage 2 run, and a row that kills it (an OOM while
+  decoding, for example) stops clipping until the next restart. A failed audio download does not end the loop: the
+  run logs `Failed to download the audio file` and leaves the row in `Processing` for this sweep, so an R2 blip
+  costs one requeue and a missing file ends in `Error`. A rerun clips only the
+  segments that have no snippet row yet, so a partly clipped row makes no duplicate. Rows stuck over 7 days are
+  never touched (a backlog decision, as for audio files); count them with:
+
+  ```sql
+  SELECT count(*), min(updated_at), max(updated_at) FROM public.stage_1_llm_responses
+  WHERE status = 'Processing' AND updated_at < now() - interval '7 days';
+  ```
 - **Stage 3 polls `New` newest-first**, so old rows never drain on their own; reprocess them by id.
 - **`Error` is otherwise terminal.** Nothing in the pipeline re-selects an `Error` row, and because transcription
   is a Stage 3 output a snippet that fails Stage 3 has no text and cannot be found by search. The function
@@ -704,7 +719,7 @@ refuses the production project unless `--allow-production` is passed.
   write fails too (a Supabase outage longer than one call), the handler logs `Could not mark ... as Error` (Stage 5:
   `Could not save the Error row`) and the loop goes on. The item keeps its in-flight status: the hourly stuck sweeps
   pick up a Stage 1 file and a Stage 3 or 4 clip, Stage 5 fetches the snippet again (no embedding row was saved),
-  and a Stage 2 `stage_1_llm_responses` row stays `Processing` (no sweep covers that table).
+  and a Stage 2 `stage_1_llm_responses` row stays `Processing` until its own sweep requeues it (VER-504, above).
 - **Gemini quota**: about 2,800 stage 3 analyses per day at the current tier, reset 07:00 UTC (midnight PT).
   5 loop runs already use most of it; `429 RESOURCE_EXHAUSTED` errors need a requeue after the reset.
 - **PostgREST statement timeout is 2 min**: big counts/updates time out through the API; use the Supabase SQL
