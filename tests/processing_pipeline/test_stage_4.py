@@ -544,6 +544,16 @@ class TestStage4:
         mock_supabase_client.submit_snippet_review.assert_not_called()
         mock_supabase_client.set_snippet_status.assert_called_once_with("test-id", "Error", "[Stage 4] Test error")
 
+    def test_process_snippet_survives_a_failed_error_write(self, mock_supabase_client, sample_snippet, capsys):
+        mock_supabase_client.set_snippet_status.side_effect = RuntimeError("db down")
+        with patch(
+            "processing_pipeline.stage_4.tasks.Stage4Executor.run_async",
+            new=AsyncMock(side_effect=RuntimeError("Test error")),
+        ):
+            self._process(mock_supabase_client, sample_snippet)
+
+        assert "Could not mark snippet test-id as Error: RuntimeError: db down" in capsys.readouterr().out
+
     def test_process_snippet_retries_transient_errors(self, mock_supabase_client, sample_snippet, review_result):
         overloaded = errors.ServerError(503, {"error": {"message": "overloaded", "status": "UNAVAILABLE"}})
         with patch(

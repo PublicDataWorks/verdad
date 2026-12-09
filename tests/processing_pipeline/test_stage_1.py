@@ -902,6 +902,14 @@ class TestProcessAudioFile:
         mock_supabase_client.insert_stage_1_llm_response.assert_not_called()
         mock_supabase_client.set_audio_file_status.assert_called_once_with(1, ProcessingStatus.ERROR, "Test error")
 
+    def test_error_survives_a_failed_status_write(self, mock_supabase_client, mock_tasks, capsys):
+        mock_tasks["initial_transcription"].side_effect = Exception("Test error")
+        mock_supabase_client.set_audio_file_status.side_effect = RuntimeError("db down")
+
+        self._run(mock_supabase_client)
+
+        assert "Could not mark audio file 1 as Error: RuntimeError: db down" in capsys.readouterr().out
+
     def test_insert_stage_1_llm_response(self, mock_supabase_client):
         insert_stage_1_llm_response(
             supabase_client=mock_supabase_client,

@@ -700,6 +700,11 @@ refuses the production project unless `--allow-production` is passed.
   retries after its 60 s sleep; before, the run failed and the stage sat idle until the next cron tick. Any other
   error (a 500 included) still fails the run. Production DDL still pushes the pipeline's queries past their
   timeout, so expect a dip while it runs.
+- **A failed `Error` status write no longer kills the stage loop** (VER-503): when an item fails and the `Error`
+  write fails too (a Supabase outage longer than one call), the handler logs `Could not mark ... as Error` (Stage 5:
+  `Could not save the Error row`) and the loop goes on. The item keeps its in-flight status: the hourly stuck sweeps
+  pick up a Stage 1 file and a Stage 3 or 4 clip, Stage 5 fetches the snippet again (no embedding row was saved),
+  and a Stage 2 `stage_1_llm_responses` row stays `Processing` (no sweep covers that table).
 - **Gemini quota**: about 2,800 stage 3 analyses per day at the current tier, reset 07:00 UTC (midnight PT).
   5 loop runs already use most of it; `429 RESOURCE_EXHAUSTED` errors need a requeue after the reset.
 - **PostgREST statement timeout is 2 min**: big counts/updates time out through the API; use the Supabase SQL

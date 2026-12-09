@@ -337,7 +337,13 @@ def process_llm_response(
 
     except Exception as e:
         print(f"Failed to process llm response {llm_response['id']}: {e}")
-        supabase_client.set_stage_1_llm_response_status(llm_response["id"], "Error", str(e))
+        try:
+            supabase_client.set_stage_1_llm_response_status(llm_response["id"], "Error", str(e))
+        except Exception as status_error:
+            # Raising would end the loop; the row stays Processing, and no sweep covers this table.
+            print(
+                f"Could not mark llm response {llm_response['id']} as Error: {type(status_error).__name__}: {status_error}"
+            )
 
 
 @optional_task(log_prints=True, retries=3)

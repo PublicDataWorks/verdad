@@ -254,6 +254,13 @@ class TestStage2:
                 1, "Error", "Test error"
             )
 
+    def test_process_llm_response_survives_a_failed_error_write(self, mock_supabase_client, capsys):
+        mock_supabase_client.set_stage_1_llm_response_status.side_effect = RuntimeError("db down")
+
+        process_llm_response(mock_supabase_client, {"id": 1}, "missing.mp3", Mock(), "bucket", 5, 5)
+
+        assert "Could not mark llm response 1 as Error: RuntimeError: db down" in capsys.readouterr().out
+
     def test_convert_formatted_time_str_to_seconds(self):
         """Test time string conversion"""
         assert convert_formatted_time_str_to_seconds("00:00:30") == 30

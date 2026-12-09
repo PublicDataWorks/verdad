@@ -963,6 +963,16 @@ class TestStage3:
             "test-id", ProcessingStatus.ERROR, "RuntimeError: Test error"
         )
 
+    def test_process_snippet_survives_a_failed_error_write(self, mock_supabase_client, sample_snippet, capsys):
+        mock_supabase_client.set_snippet_status.side_effect = RuntimeError("db down")
+        with patch(
+            "processing_pipeline.stage_3.tasks.Stage3Executor.run_async",
+            new=AsyncMock(side_effect=RuntimeError("Test error")),
+        ):
+            self._process(mock_supabase_client, sample_snippet, skip_review=False)
+
+        assert "Could not mark snippet test-id as Error: RuntimeError: db down" in capsys.readouterr().out
+
     def test_process_snippet_invalid_response(self, mock_supabase_client, sample_snippet, mock_gemini_client):
         """Unparseable analysis + failed schema restructuring is recorded as an error on the snippet"""
         analysis_response = model_response("not json at all")
