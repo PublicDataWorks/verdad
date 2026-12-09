@@ -27,6 +27,7 @@ class TestStage2:
             mock_client = Mock()
             # Set up default return values
             mock_client.get_a_new_stage_1_llm_response_and_reserve_it.return_value = None
+            mock_client.get_snippets_by_ids.return_value = []
             MockSupabaseClient.return_value = mock_client
             yield mock_client
 
@@ -349,6 +350,27 @@ class TestStage2:
                 "path.mp3"
             )
 
+    @patch('time.sleep')
+    def test_audio_clipping_flow_goes_on_when_the_audio_download_fails(
+        self, mock_sleep, mock_supabase_client, mock_s3_client, capsys
+    ):
+        mock_supabase_client.get_a_new_stage_1_llm_response_and_reserve_it.side_effect = [
+            {"id": 1, "audio_file": {"file_path": "test/missing.mp3"}},
+            {"id": 2, "audio_file": {"file_path": "test/path.mp3"}},
+            Exception("Test complete"),
+        ]
+        mock_s3_client.download_file.side_effect = [RuntimeError("Not Found"), None]
+
+        with patch('os.remove'), patch('processing_pipeline.stage_2.flows.process_llm_response') as mock_process:
+            with pytest.raises(Exception, match="Test complete"):
+                audio_clipping(context_before_seconds=5, context_after_seconds=5, repeat=True)
+
+        assert [c.args[1]["id"] for c in mock_process.call_args_list] == [2]
+        # the row keeps Processing for the stuck sweep, which requeues it once
+        mock_supabase_client.set_stage_1_llm_response_status.assert_not_called()
+        assert mock_sleep.call_args_list == [call(60), call(2)]
+        assert "Failed to download the audio file of llm response 1: Not Found" in capsys.readouterr().out
+
     def test_undo_audio_clipping(self, mock_supabase_client, mock_s3_client):
         """Test undoing audio clipping"""
         stage_1_llm_response = {
@@ -515,9 +537,10 @@ class TestWordTimeClipping:
             },
         }
 
-    def _run(self, local_file):
+    def _run(self, local_file, existing_ids=(), s3_client=None):
         supabase_client = Mock()
-        s3_client = Mock()
+        supabase_client.get_snippets_by_ids.return_value = [{"id": snippet_id} for snippet_id in existing_ids]
+        s3_client = s3_client or Mock()
         process_llm_response(
             supabase_client=supabase_client,
             llm_response=self._response(),
@@ -580,3 +603,41 @@ class TestWordTimeClipping:
         supabase_client.set_stage_1_llm_response_status.assert_called_with(
             7, "Error", "STAGE2_CONTEXT_BEFORE_S='ninety'; expected a number of seconds"
         )
+
+    def test_rerun_of_a_partly_clipped_response_clips_only_the_missing_snippets(self, minute_of_audio):
+        s3_client = Mock()
+
+        supabase_client, inserted = self._run(minute_of_audio, existing_ids=["anchored"], s3_client=s3_client)
+
+        assert set(inserted) == {"plain"}
+        assert s3_client.upload_file.call_count == 1
+        supabase_client.get_snippets_by_ids.assert_called_once_with(ids=["anchored", "plain"], select="id, file_path")
+        supabase_client.set_stage_1_llm_response_status.assert_called_with(7, "Processed")
+
+    def test_rerun_of_a_fully_clipped_response_is_processed_without_clipping(self, minute_of_audio):
+        s3_client = Mock()
+
+        supabase_client, inserted = self._run(minute_of_audio, existing_ids=["anchored", "plain"], s3_client=s3_client)
+
+        assert inserted == {}
+        s3_client.upload_file.assert_not_called()
+        supabase_client.set_stage_1_llm_response_status.assert_called_with(7, "Processed")
+
+    def test_clipped_snippets_are_not_validated_again(self, test_data_dir, monkeypatch):
+        monkeypatch.chdir(test_data_dir)
+        # 15 s of audio: both snippets start past its end, which fails validation for a snippet still to clip
+        path = os.path.join(test_data_dir, "radio_station_short.mp3")
+        AudioSegment.silent(duration=15000).export(path, format="mp3")
+
+        supabase_client, _ = self._run(path, existing_ids=["anchored", "plain"])
+
+        supabase_client.set_stage_1_llm_response_status.assert_called_with(7, "Processed")
+
+    def test_response_without_flagged_snippets_skips_the_snippet_lookup(self, minute_of_audio):
+        supabase_client = Mock()
+        llm_response = {**self._response(), "detection_result": {"flagged_snippets": []}}
+
+        process_llm_response(supabase_client, llm_response, minute_of_audio, Mock(), "bucket", 10, 5)
+
+        supabase_client.get_snippets_by_ids.assert_not_called()
+        supabase_client.set_stage_1_llm_response_status.assert_called_with(7, "Processed")

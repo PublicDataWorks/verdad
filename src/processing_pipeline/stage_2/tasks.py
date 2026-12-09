@@ -281,6 +281,14 @@ def process_llm_response(
         print("Loading the audio file into the memory")
         audio = AudioSegment.from_mp3(local_file)
         flagged_snippets = (llm_response["detection_result"] or {}).get("flagged_snippets", [])
+
+        # A requeued row may be partly clipped already, and the segment uuid is the primary key of its snippet
+        if flagged_snippets:
+            snippet_ids = [snippet["uuid"] for snippet in flagged_snippets]
+            clipped_ids = {row["id"] for row in fetch_snippets_from_supabase(supabase_client, snippet_ids)}
+            if clipped_ids:
+                print(f"Skipping {len(clipped_ids)} snippet(s) that already exist")
+            flagged_snippets = [snippet for snippet in flagged_snippets if snippet["uuid"] not in clipped_ids]
         ensure_correct_timestamps(audio, flagged_snippets, clip_options.use_word_times)
 
         for snippet in flagged_snippets:
@@ -340,7 +348,7 @@ def process_llm_response(
         try:
             supabase_client.set_stage_1_llm_response_status(llm_response["id"], "Error", str(e))
         except Exception as status_error:
-            # Raising would end the loop; the row stays Processing, and no sweep covers this table.
+            # Raising would end the loop; the row stays Processing until the stuck sweep requeues it.
             print(
                 f"Could not mark llm response {llm_response['id']} as Error: {type(status_error).__name__}: {status_error}"
             )

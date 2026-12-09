@@ -37,21 +37,28 @@ def audio_clipping(context_before_seconds, context_after_seconds, repeat):
         )  # TODO: Retry failed llm responses (Error)
 
         if llm_response:
-            local_file = download_audio_file_from_s3(s3_client, R2_BUCKET_NAME, llm_response["audio_file"]["file_path"])
+            try:
+                local_file = download_audio_file_from_s3(
+                    s3_client, R2_BUCKET_NAME, llm_response["audio_file"]["file_path"]
+                )
+            except Exception as e:
+                # Raising would end the loop. The row stays Processing: the stuck sweep requeues it once, then Error.
+                print(f"Failed to download the audio file of llm response {llm_response['id']}: {e}")
+                llm_response = None  # sleep as when idle
+            else:
+                # Process the stage-1 LLM response
+                process_llm_response(
+                    supabase_client,
+                    llm_response,
+                    local_file,
+                    s3_client,
+                    R2_BUCKET_NAME,
+                    context_before_seconds,
+                    context_after_seconds,
+                )
 
-            # Process the stage-1 LLM response
-            process_llm_response(
-                supabase_client,
-                llm_response,
-                local_file,
-                s3_client,
-                R2_BUCKET_NAME,
-                context_before_seconds,
-                context_after_seconds,
-            )
-
-            print(f"Delete the downloaded audio file: {local_file}")
-            os.remove(local_file)
+                print(f"Delete the downloaded audio file: {local_file}")
+                os.remove(local_file)
 
         # Stop the flow if it should not be repeated
         if not repeat:
