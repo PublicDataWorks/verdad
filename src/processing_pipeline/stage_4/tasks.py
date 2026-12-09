@@ -231,4 +231,8 @@ async def process_snippet(supabase_client, snippet, prompt_versions):
         else:
             error_msg = str(e)
         print(f"Failed to process snippet {snippet['id']}:\n{error_msg}")
-        supabase_client.set_snippet_status(snippet["id"], "Error", f"[Stage 4] {error_msg}")
+        try:
+            supabase_client.set_snippet_status(snippet["id"], "Error", f"[Stage 4] {error_msg}")
+        except Exception as status_error:
+            # Raising would end the loop; the clip stays Reviewing until the stuck sweep.
+            print(f"Could not mark snippet {snippet['id']} as Error: {type(status_error).__name__}: {status_error}")

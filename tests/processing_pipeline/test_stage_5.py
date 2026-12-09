@@ -176,6 +176,21 @@ class TestStage5:
                 error_message="Embedding error"
             )
 
+    def test_generate_snippet_embedding_survives_a_failed_error_write(self, mock_supabase_client, mock_openai, capsys):
+        mock_supabase_client.upsert_snippet_embedding.side_effect = RuntimeError("db down")
+
+        with patch("processing_pipeline.stage_5.tasks.encoding_for_model") as mock_encoding:
+            mock_encoding.return_value.encode.return_value = [1, 2, 3]
+            generate_snippet_embedding(
+                openai_client=mock_openai,
+                supabase_client=mock_supabase_client,
+                snippet_id="test-id",
+                snippet_document="Test document",
+            )
+
+        assert mock_supabase_client.upsert_snippet_embedding.call_args.kwargs["status"] == "Error"
+        assert "Could not save the Error row for snippet test-id: RuntimeError: db down" in capsys.readouterr().out
+
     def test_stage_5_executor_normalizes_embedding(self, mock_openai):
         result = Stage5Executor.run(mock_openai, "Test text", "test-model")
 

@@ -446,7 +446,13 @@ def process_audio_file(
 
     except Exception as e:
         print(f"Failed to process audio file {local_file}: {e}")
-        set_audio_file_status(supabase_client, audio_file["id"], ProcessingStatus.ERROR, str(e))
+        try:
+            set_audio_file_status(supabase_client, audio_file["id"], ProcessingStatus.ERROR, str(e))
+        except Exception as status_error:
+            # Raising would end the loop; the file stays Processing until the stuck sweep.
+            print(
+                f"Could not mark audio file {audio_file['id']} as Error: {type(status_error).__name__}: {status_error}"
+            )
 
 
 def is_short_transcript(transcript_chars: int, file_size: int | None) -> bool:
