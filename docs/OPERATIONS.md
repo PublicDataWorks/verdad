@@ -595,11 +595,11 @@ refuses the production project unless `--allow-production` is passed.
   once migration `20261209100000` is applied: a `Processing` row stuck 2 h to 7 days goes back to `New` and counts
   in `stage_1_llm_responses.retry_attempts`; the next time it sticks it goes to `Error` ("Stuck in Processing again
   after 1 requeue(s)"). The cap is 1 because production has one Stage 2 run, and a row that kills it (an OOM while
-  decoding, for example) stops clipping until the next restart. A failed audio download does not end the loop: the
-  run logs `Failed to download the audio file` and leaves the row in `Processing` for this sweep, so an R2 blip
-  costs one requeue and a missing file ends in `Error`. A rerun clips only the
-  segments that have no snippet row yet, so a partly clipped row makes no duplicate. Rows stuck over 7 days are
-  never touched (a backlog decision, as for audio files); count them with:
+  decoding, for example) stops clipping until the next restart. A missing audio file (HTTP 404 from R2) does not
+  end the loop: the run marks the row `Error` and goes on. Any other download failure still ends the run, so in
+  an R2 outage the waiting rows stay `New` and only the row in flight is left for this sweep. A rerun clips only
+  the segments that have no snippet row yet, so a partly clipped row makes no duplicate. Rows stuck over 7 days
+  are never touched (a backlog decision, as for audio files); count them with:
 
   ```sql
   SELECT count(*), min(updated_at), max(updated_at) FROM public.stage_1_llm_responses

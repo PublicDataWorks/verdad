@@ -1,6 +1,7 @@
 import os
 from unittest.mock import Mock, call, patch
 import pytest
+from botocore.exceptions import ClientError
 from processing_pipeline.stage_2.tasks import clamp_to_audio
 from processing_pipeline.stage_2 import (
     fetch_a_new_stage_1_llm_response_from_supabase,
@@ -350,26 +351,42 @@ class TestStage2:
                 "path.mp3"
             )
 
+    @staticmethod
+    def _s3_error(http_status, code, operation):
+        response = {"Error": {"Code": code, "Message": code}, "ResponseMetadata": {"HTTPStatusCode": http_status}}
+        return ClientError(response, operation)
+
     @patch('time.sleep')
-    def test_audio_clipping_flow_goes_on_when_the_audio_download_fails(
-        self, mock_sleep, mock_supabase_client, mock_s3_client, capsys
+    def test_audio_clipping_flow_marks_a_missing_audio_file_as_error_and_goes_on(
+        self, mock_sleep, mock_supabase_client, mock_s3_client
     ):
         mock_supabase_client.get_a_new_stage_1_llm_response_and_reserve_it.side_effect = [
             {"id": 1, "audio_file": {"file_path": "test/missing.mp3"}},
             {"id": 2, "audio_file": {"file_path": "test/path.mp3"}},
             Exception("Test complete"),
         ]
-        mock_s3_client.download_file.side_effect = [RuntimeError("Not Found"), None]
+        missing = self._s3_error(404, "404", "HeadObject")
+        mock_s3_client.download_file.side_effect = [missing, None]
 
         with patch('os.remove'), patch('processing_pipeline.stage_2.flows.process_llm_response') as mock_process:
             with pytest.raises(Exception, match="Test complete"):
                 audio_clipping(context_before_seconds=5, context_after_seconds=5, repeat=True)
 
+        mock_supabase_client.set_stage_1_llm_response_status.assert_called_once_with(1, "Error", str(missing))
         assert [c.args[1]["id"] for c in mock_process.call_args_list] == [2]
-        # the row keeps Processing for the stuck sweep, which requeues it once
+
+    def test_audio_clipping_flow_still_fails_on_any_other_download_error(self, mock_supabase_client, mock_s3_client):
+        mock_supabase_client.get_a_new_stage_1_llm_response_and_reserve_it.return_value = {
+            "id": 1,
+            "audio_file": {"file_path": "test/path.mp3"},
+        }
+        mock_s3_client.download_file.side_effect = self._s3_error(503, "ServiceUnavailable", "GetObject")
+
+        # an R2 outage must not turn waiting rows into Error: the run ends and they stay New
+        with pytest.raises(ClientError):
+            audio_clipping(context_before_seconds=5, context_after_seconds=5, repeat=False)
+
         mock_supabase_client.set_stage_1_llm_response_status.assert_not_called()
-        assert mock_sleep.call_args_list == [call(60), call(2)]
-        assert "Failed to download the audio file of llm response 1: Not Found" in capsys.readouterr().out
 
     def test_undo_audio_clipping(self, mock_supabase_client, mock_s3_client):
         """Test undoing audio clipping"""

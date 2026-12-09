@@ -27,6 +27,14 @@ def __download_audio_file_from_s3(s3_client, r2_bucket_name, file_path):
     return file_name
 
 
+def mark_llm_response_as_error(supabase_client, llm_response_id, error):
+    try:
+        supabase_client.set_stage_1_llm_response_status(llm_response_id, "Error", str(error))
+    except Exception as status_error:
+        # Raising would end the loop; the row stays Processing until the stuck sweep requeues it.
+        print(f"Could not mark llm response {llm_response_id} as Error: {type(status_error).__name__}: {status_error}")
+
+
 @optional_task(log_prints=True, retries=3)
 def upload_to_r2_and_clean_up(s3_client, r2_bucket_name, folder_name, file_path):
     if not os.path.isfile(file_path):
@@ -345,13 +353,7 @@ def process_llm_response(
 
     except Exception as e:
         print(f"Failed to process llm response {llm_response['id']}: {e}")
-        try:
-            supabase_client.set_stage_1_llm_response_status(llm_response["id"], "Error", str(e))
-        except Exception as status_error:
-            # Raising would end the loop; the row stays Processing until the stuck sweep requeues it.
-            print(
-                f"Could not mark llm response {llm_response['id']} as Error: {type(status_error).__name__}: {status_error}"
-            )
+        mark_llm_response_as_error(supabase_client, llm_response["id"], e)
 
 
 @optional_task(log_prints=True, retries=3)
