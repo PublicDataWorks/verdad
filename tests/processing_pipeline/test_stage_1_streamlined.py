@@ -122,6 +122,7 @@ class TestTranscribeFirstTwoPasses:
             words=WORDS,
         )
         supabase.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription=TRANSCRIPT.text,
             initial_detection_result={"flagged_snippets": [{"transcription": "maybe"}]},
@@ -145,6 +146,7 @@ class TestTranscribeFirstTwoPasses:
 
         mock_tasks["detect"].assert_not_called()
         supabase.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription=TRANSCRIPT.text,
             initial_detection_result={"flagged_snippets": []},
@@ -276,6 +278,7 @@ class TestSkipShortTranscripts:
         mock_tasks["initial_detection"].assert_not_called()
         mock_tasks["detect"].assert_not_called()
         supabase.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription=text,
             initial_detection_result=None,
