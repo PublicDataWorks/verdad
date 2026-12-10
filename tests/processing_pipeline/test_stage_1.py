@@ -3,7 +3,7 @@ import json
 import os
 import threading
 import uuid
-from unittest.mock import Mock, call, patch
+from unittest.mock import ANY, Mock, call, patch
 
 import httpx
 import pytest
@@ -26,6 +26,7 @@ from processing_pipeline.constants import GeminiModel, ProcessingStatus
 from processing_pipeline.gemini_retry import FLEX_HTTP_OPTIONS, GEMINI_HTTP_OPTIONS
 from processing_pipeline.model_config import TranscriptionMethod
 from processing_pipeline.stage_1 import executors as stage_1_executors
+from processing_pipeline.stage_1 import tasks as stage_1_tasks
 from processing_pipeline.stage_1 import (
     GeminiTimestampTranscriptionGenerator,
     Stage1Executor,
@@ -820,6 +821,7 @@ class TestProcessAudioFile:
             kb_context="kb context",
         )
         mock_supabase_client.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription="initial transcription",
             initial_detection_result={"flagged_snippets": [{"transcription": "maybe"}]},
@@ -872,6 +874,7 @@ class TestProcessAudioFile:
         mock_tasks["transcribe"].assert_not_called()
         mock_tasks["detect"].assert_not_called()
         mock_supabase_client.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription="initial transcription",
             initial_detection_result={"flagged_snippets": []},
@@ -923,6 +926,7 @@ class TestProcessAudioFile:
         )
 
         mock_supabase_client.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription="Test transcription",
             initial_detection_result={"test": "result"},
@@ -933,6 +937,42 @@ class TestProcessAudioFile:
             detection_prompt_version_id=None,
             transcription_prompt_version_id=None,
         )
+
+    ROW = {
+        "audio_file_id": 1,
+        "initial_transcription": "Test transcription",
+        "initial_detection_result": None,
+        "transcriptor": "faster-whisper-large-v3",
+        "timestamped_transcription": None,
+        "detection_result": {"flagged_snippets": []},
+        "status": "Processed",
+    }
+
+    def test_each_stage_1_row_gets_its_own_id(self, mock_supabase_client):
+        insert_stage_1_llm_response(supabase_client=mock_supabase_client, **self.ROW)
+        insert_stage_1_llm_response(supabase_client=mock_supabase_client, **self.ROW)
+
+        first, second = (c.kwargs["id"] for c in mock_supabase_client.insert_stage_1_llm_response.call_args_list)
+        uuid.UUID(first)
+        uuid.UUID(second)
+        assert first != second
+
+    def test_a_retry_of_the_insert_sends_the_same_row_id(self):
+        supabase_client = Mock()
+        supabase_client.insert_stage_1_llm_response.side_effect = [httpx.RemoteProtocolError("Server disconnected"), None]
+        retried_task = stage_1_tasks.insert_stage_1_llm_response_row
+
+        def prefect_retry(*args, **kwargs):
+            try:
+                return retried_task(*args, **kwargs)
+            except httpx.RemoteProtocolError:
+                return retried_task(*args, **kwargs)
+
+        with patch.object(stage_1_tasks, "insert_stage_1_llm_response_row", prefect_retry):
+            insert_stage_1_llm_response(supabase_client=supabase_client, **self.ROW)
+
+        first, second = (c.kwargs["id"] for c in supabase_client.insert_stage_1_llm_response.call_args_list)
+        assert first == second
 
 
 class TestInitialDisinformationDetectionFlow:

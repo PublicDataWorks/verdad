@@ -287,9 +287,15 @@ def disinformation_detection_with_gemini(
     return response
 
 
+def insert_stage_1_llm_response(supabase_client, **row):
+    # The id is made outside the retried task, so every attempt sends the same row (VER-505)
+    insert_stage_1_llm_response_row(supabase_client, id=str(uuid.uuid4()), **row)
+
+
 @optional_task(log_prints=True, retries=3)
-def insert_stage_1_llm_response(
+def insert_stage_1_llm_response_row(
     supabase_client,
+    id,
     audio_file_id,
     initial_transcription,
     initial_detection_result,
@@ -301,6 +307,7 @@ def insert_stage_1_llm_response(
     transcription_prompt_version_id=None,
 ):
     supabase_client.insert_stage_1_llm_response(
+        id=id,
         audio_file_id=audio_file_id,
         initial_transcription=initial_transcription,
         initial_detection_result=initial_detection_result,

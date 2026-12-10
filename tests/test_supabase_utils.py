@@ -249,10 +249,11 @@ class TestSupabaseClient:
 
     def test_insert_stage_1_llm_response(self, supabase_client, mock_supabase):
         """Test inserting stage 1 LLM response"""
-        expected_response = [{"id": 1}]
-        mock_supabase.table.return_value.insert.return_value.execute.return_value.data = expected_response
+        expected_response = [{"id": "row-1"}]
+        mock_supabase.table.return_value.upsert.return_value.execute.return_value.data = expected_response
 
         response = supabase_client.insert_stage_1_llm_response(
+            id="row-1",
             audio_file_id=1,
             initial_transcription="Test transcription",
             initial_detection_result={"test": "result"},
@@ -263,8 +264,9 @@ class TestSupabaseClient:
         )
 
         mock_supabase.table.assert_called_once_with("stage_1_llm_responses")
-        mock_supabase.table.return_value.insert.assert_called_once_with(
+        mock_supabase.table.return_value.upsert.assert_called_once_with(
             {
+                "id": "row-1",
                 "audio_file": 1,
                 "initial_transcription": "Test transcription",
                 "initial_detection_result": {"test": "result"},
@@ -274,14 +276,32 @@ class TestSupabaseClient:
                 "status": "New",
                 "detection_prompt_version_id": None,
                 "transcription_prompt_version_id": None,
-            }
+            },
+            on_conflict="id",
+            ignore_duplicates=True,
         )
         assert response == expected_response[0]
+
+    def test_insert_stage_1_llm_response_of_a_row_that_already_exists_returns_none(self, supabase_client, mock_supabase):
+        mock_supabase.table.return_value.upsert.return_value.execute.return_value.data = []
+
+        response = supabase_client.insert_stage_1_llm_response(
+            id="row-1",
+            audio_file_id=1,
+            initial_transcription="Test transcription",
+            initial_detection_result=None,
+            transcriptor="gemini-1206",
+            timestamped_transcription=None,
+            detection_result=None,
+            status="Processed",
+        )
+
+        assert response is None
 
     def test_insert_snippet(self, supabase_client, mock_supabase):
         """Test inserting snippet"""
         expected_response = [{"id": "test-id"}]
-        mock_supabase.table.return_value.insert.return_value.execute.return_value.data = expected_response
+        mock_supabase.table.return_value.upsert.return_value.execute.return_value.data = expected_response
 
         response = supabase_client.insert_snippet(
             uuid="test-id",
@@ -296,7 +316,21 @@ class TestSupabaseClient:
         )
 
         mock_supabase.table.assert_called_once_with("snippets")
-        mock_supabase.table.return_value.insert.assert_called_once()
+        mock_supabase.table.return_value.upsert.assert_called_once_with(
+            {
+                "id": "test-id",
+                "audio_file": 1,
+                "stage_1_llm_response": 1,
+                "file_path": "test/path.mp3",
+                "file_size": 1000,
+                "recorded_at": "2024-01-01T00:00:00",
+                "duration": "00:01:00",
+                "start_time": "00:00:00",
+                "end_time": "00:01:00",
+            },
+            on_conflict="id",
+            ignore_duplicates=True,
+        )
         assert response == expected_response
 
     def test_ensure_time_format(self, supabase_client):
