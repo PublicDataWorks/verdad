@@ -114,6 +114,8 @@ the launcher takes its full 40-character sha, never a branch name.
 scripts/fly_bar_job.sh <git sha> --run-id commission-1 --arm aa=active --hours 24
 # A candidate: the prompts/ folder of the commit against the active prompt
 scripts/fly_bar_job.sh <git sha> --run-id b2-1 --arm b2=prompts
+# A text arm: the model reads the clip's Stage 1 transcript, no audio
+scripts/fly_bar_job.sh <git sha> --run-id text-1 --arm text=candidates/text --text-arm text
 DRY_RUN=1 scripts/fly_bar_job.sh <git sha> --run-id t --arm aa=active   # print the command only
 
 PYTHONPATH=.:src python src/scripts/stage3_bar.py report --run-id b2-1 --store r2 --out bar-report.md
@@ -127,12 +129,14 @@ on disk (`follow` then needs the Stage 3 environment, `STAGE3_PREFETCH_SOURCES=t
 `PARALLEL_API_KEY`; without them it refuses to start, exit code 2).
 
 A restart with the same run id resumes: clips already stored are never run again, `--hours` counts
-from the first start, and the stored header wins (other arms, prompts, runs, margins or pause rule
-are refused; use a new run id). Never run two Machines on one run id: the launcher refuses a run id
+from the first start, and the stored header wins (other arms, text arms, prompts, runs, margins or
+pause rule are refused; use a new run id). Never run two Machines on one run id: the launcher refuses a run id
 that already has one, so resume with `fly machine start <id>`.
 
 Options of `follow`: `--hours` (48), `--runs` per arm and clip (2), `--max-in-flight` analyses (12),
-`--max-clips` (stop when the run holds that many), `--margin-high` (6.0), `--margin-feed` (2.5).
+`--max-clips` (stop when the run holds that many), `--margin-high` (6.0), `--margin-feed` (2.5),
+`--text-arm NAME` (that arm reads the clip's Stage 1 transcript, no audio; a clip whose Stage 1 row
+holds no word times is not run by any arm).
 
 ### What must not change during a run
 
