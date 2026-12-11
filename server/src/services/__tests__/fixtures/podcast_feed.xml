@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd" xmlns:atom="http://www.w3.org/2005/Atom">
+<channel>
+ <atom:link href="https://feeds.example.com/sinfiltro.xml" rel="self" type="application/rss+xml"/>
+ <title><![CDATA[Noticias Sin Filtro (podcast)]]></title>
+ <link>https://example.com/sinfiltro</link>
+ <language>es-us</language>
+ <itunes:author>Noticias Sin Filtro</itunes:author>
+ <item>
+  <title>Episodio 120: La verdad sobre las vacunas</title>
+  <link>https://example.com/sinfiltro/episodio-120</link>
+  <pubDate>Wed, 10 Dec 2026 10:00:00 GMT</pubDate>
+  <enclosure url="https://media.example.com/sinfiltro/120.mp3" type="audio/mpeg" length="1"/>
+  <itunes:duration>01:00:00</itunes:duration>
+ </item>
+ <item>
+  <title>Episodio 119: Elecciones y medios</title>
+  <pubDate>Mon, 08 Dec 2026 10:00:00 GMT</pubDate>
+  <itunes:duration>2700</itunes:duration>
+ </item>
+ <item>
+  <title>Episodio 118: Economía en crisis</title>
+  <pubDate>Sat, 06 Dec 2026 10:00:00 GMT</pubDate>
+  <itunes:duration>45:00</itunes:duration>
+ </item>
+</channel>
+</rss>
