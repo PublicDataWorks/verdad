@@ -159,6 +159,9 @@ def split_into_pieces(path, duration_seconds, workdir, stem, max_seconds=PIECE_M
     command += ["-f", "segment", "-reset_timestamps", "1"]
     if cuts:
         command += ["-segment_times", ",".join(cuts)]
+    else:
+        # One piece: without cut points the segment muxer would cut every 2 seconds (its -segment_time default)
+        command += ["-segment_time", str(math.ceil(duration_seconds) + 60)]
     command += ["-segment_list", segment_list, "-segment_list_type", "csv", pattern]
     run(command, 3600)
 

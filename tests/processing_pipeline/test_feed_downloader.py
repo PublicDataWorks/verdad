@@ -177,6 +177,17 @@ def test_split_into_equal_pieces_with_real_ffmpeg(tmp_path):
         assert probe.stdout.strip() == "1"
 
 
+def test_audio_shorter_than_a_piece_stays_one_piece_with_real_ffmpeg(tmp_path):
+    # With no cut points ffmpeg's segment muxer falls back to its 2-second default; found in the end-to-end check
+    source = tone(str(tmp_path / "in.wav"), 5)
+    duration = tasks.probe_duration(source)
+
+    pieces = tasks.split_into_pieces(source, duration, str(tmp_path), stem="item", max_seconds=10)
+
+    assert [p.offset_seconds for p in pieces] == [0]
+    assert tasks.probe_duration(pieces[0].path) == pytest.approx(5, abs=0.2)
+
+
 def test_store_pieces_skips_pieces_inserted_by_an_earlier_attempt(tmp_path):
     first, second = tmp_path / "a.mp3", tmp_path / "b.mp3"
     first.write_bytes(b"1")
