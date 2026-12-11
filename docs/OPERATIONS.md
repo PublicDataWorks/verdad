@@ -343,6 +343,12 @@ Feed sources are rows in `sources` with `type` `youtube` or `podcast` (schema: m
 - A YouTube source has two feed URLs: `UULF<channel>` (uploads without Shorts) and `UULV<channel>` (livestream
   recordings). The native feed holds 15 entries, is not date-ordered, and has no duration
   (VER-331), so items are deduped by video id and durations come from the downloader.
+- A podcast source has one feed URL (RSS 2.0 or Atom, VER-523). Each episode with an audio enclosure becomes a
+  feed item: `external_item_id` = the `guid` (else the enclosure URL), `item_url` = the episode page (else the
+  enclosure), `media_url` = the enclosure the downloader fetches, `duration_seconds` from `itunes:duration`.
+  Episodes without audio are logged and skipped. To add one (needs a human):
+  `insert into sources (type, external_id, display_name, location_state, feed_urls, enabled)
+  values ('podcast', '<feed url>', '<show name>', '<state or null>', '["<feed url>"]', false);`
 - Switch a source on or off with `update sources set enabled = ... where id = ...` (needs a human, like any
   production write). The poller picks it up on its next cycle.
 
