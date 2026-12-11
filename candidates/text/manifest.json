@@ -1,0 +1,11 @@
+{
+  "stage_3": {
+    "version": "1.6.0",
+    "description": "1.5.0 reworded for a text-only input: the model reads the clip's Stage 1 transcript, no audio; bar candidate (VER-498)",
+    "files": {
+      "system_instruction": "text/stage_3/system_instruction.md",
+      "user_prompt": "text/stage_3/analysis_prompt.md",
+      "output_schema": "text/stage_3/output_schema.json"
+    }
+  }
+}
