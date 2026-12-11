@@ -199,6 +199,36 @@ class SupabaseClient:
     def update_source(self, id, fields):
         return self.client.table("sources").update(fields).eq("id", id).execute().data
 
+    def get_source(self, id):
+        response = self.client.table("sources").select("*").eq("id", id).execute()
+        return response.data[0] if response.data else None
+
+    def get_feed_item_statuses(self, source_id, external_item_ids, chunk_size=200):
+        """{external_item_id: status} for the given ids of one source (chunked: the ids go in the URL)."""
+        statuses = {}
+        for start in range(0, len(external_item_ids), chunk_size):
+            chunk = external_item_ids[start : start + chunk_size]
+            response = (
+                self.client.table("feed_items")
+                .select("external_item_id, status")
+                .eq("source_id", source_id)
+                .in_("external_item_id", chunk)
+                .execute()
+            )
+            statuses |= {row["external_item_id"]: row["status"] for row in response.data or []}
+        return statuses
+
+    def requeue_skipped_feed_items(self, source_id, external_item_ids):
+        response = (
+            self.client.table("feed_items")
+            .update({"status": "new", "last_error": None})
+            .eq("source_id", source_id)
+            .eq("status", "skipped")
+            .in_("external_item_id", external_item_ids)
+            .execute()
+        )
+        return response.data or []
+
     def get_a_new_feed_item_and_reserve_it(self):
         """{"item": feed_items row, "source": sources row}, or None when nothing is claimable (VER-522)."""
         return self._reserve_work("fetch_a_new_feed_item_and_reserve_it")

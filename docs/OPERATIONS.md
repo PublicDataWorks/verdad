@@ -367,6 +367,16 @@ Feed sources are rows in `sources` with `type` `youtube` or `podcast` (schema: m
     flow hourly) requeues items left in `downloading` for 2 hours by a cancelled run.
   - A retried item never duplicates pieces: pieces already in `audio_files` for that `feed_item_id` are kept.
   - Bump `yt-dlp` in `requirements.txt` when YouTube downloads start failing; old versions break.
+- **Backfill** (deployment `Feed Backfill/Feed Backfill`, served by the `feed_poller` machine, VER-524): one-time
+  history for one source. Dry run by default: prints items, hours of audio, cost (with `cost_per_audio_hour` or
+  `$FEED_COST_PER_AUDIO_HOUR`) and how long the daily cap needs to drain it, given what new uploads already use.
+  With `apply=True` it inserts the items as `new` (and requeues items the poller had skipped for their age); the
+  downloader then fetches them newest first, under the same cap. YouTube history comes from
+  `yt-dlp --flat-playlist` (no player requests), stopping at the cutoff; podcasts filter their own RSS.
+  `python -m processing_pipeline.feed_poller.backfill --source-id <uuid> --days 90` from `src/` does the same.
+  90-day listing on Dec 11: VOZ Media 392 items / 244 h, Telemundo 39 Dallas 933 / 46 h, Univision 41 San
+  Antonio 872 / 307 h. VOZ and Univision upload 2.7 and 3.4 h a day, so at the default 4 h cap a 90-day
+  backfill would take months.
 - Switch a source on or off with `update sources set enabled = ... where id = ...` (needs a human, like any
   production write). The poller picks it up on its next cycle.
 

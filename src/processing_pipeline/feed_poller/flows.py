@@ -2,6 +2,7 @@ import os
 import time
 from datetime import datetime, timezone
 
+from processing_pipeline.feed_poller.backfill import DEFAULT_DAYS, backfill_source
 from processing_pipeline.feed_poller.tasks import fetch_feed_sources, is_due, poll_source
 from processing_pipeline.supabase_utils import SupabaseClient
 from utils import optional_flow
@@ -30,3 +31,11 @@ def feed_poller(repeat):
         if not repeat:
             break
         time.sleep(CYCLE_SLEEP_SECONDS)
+
+
+@optional_flow(name="Feed Backfill", log_prints=True)
+def feed_backfill(source_id, days=DEFAULT_DAYS, apply=False, cost_per_audio_hour=None):
+    """One-time history for one source (VER-524). Dry run unless apply=True; see backfill.py."""
+    supabase_client = SupabaseClient(supabase_url=os.getenv("SUPABASE_URL"), supabase_key=os.getenv("SUPABASE_KEY"))
+    result = backfill_source(supabase_client, source_id, days, apply, cost_per_audio_hour)
+    return result.__dict__
