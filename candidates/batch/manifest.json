@@ -1,0 +1,11 @@
+{
+  "stage_3": {
+    "version": "1.6.0",
+    "description": "1.5.0 plus wording that asks for all planned searches, then all page reads, in one turn each; probe candidate (VER-537)",
+    "files": {
+      "system_instruction": "batch/stage_3/system_instruction.md",
+      "user_prompt": "batch/stage_3/analysis_prompt.md",
+      "output_schema": "batch/stage_3/output_schema.json"
+    }
+  }
+}
