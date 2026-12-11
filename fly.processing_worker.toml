@@ -19,6 +19,7 @@ primary_region = 'sea'
   analysis_review = ''
   analysis_review_2 = ''
   embedding = ''
+  feed_poller = ''
 
 [[vm]]
   processes = ["initial_disinformation_detection", "initial_disinformation_detection_2"]
@@ -54,6 +55,13 @@ primary_region = 'sea'
 
 [[vm]]
   processes = ["redo_main_detection", "undo_audio_clipping", "undo_disinformation_detection"]
+  memory = '512mb'
+  cpu_kind = 'shared'
+  cpus = 1
+
+[[vm]]
+  # YouTube and podcast feeds (VER-333): HTTP polling only, no audio
+  processes = ["feed_poller"]
   memory = '512mb'
   cpu_kind = 'shared'
   cpus = 1
