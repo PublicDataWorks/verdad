@@ -65,6 +65,7 @@ class TestHelpers:
     def test_source_code(self):
         assert tasks.source_code(SOURCE) == "VOZMEDIA"
         assert tasks.source_code(PODCAST) == "LAHORA"
+        assert tasks.source_code({**PODCAST, "code": "HORA"}) == "HORA"
         assert tasks.source_code({**SOURCE, "display_name": "Univision 41 San Antonio"}) == "UNIVISION41SANANTON"[:18]
         assert tasks.source_code({**SOURCE, "display_name": "¡!"}) == "UCm8RLxPfpn7r6Nuu8"
 

@@ -64,10 +64,10 @@ def max_item_seconds(source):
 def source_code(source):
     """Readable code for audio_files.radio_station_code until sources gets a code column (VER-528).
 
-    Radio codes look like "KABA - 90.3 FM"; for feeds we use metadata.code, else the display name in capitals
-    without spaces ("VOZMEDIA").
+    Radio codes look like "KABA - 90.3 FM"; for feeds we use sources.code (VER-528, same rule as below), else
+    metadata.code, else the display name in capitals without spaces ("VOZMEDIA").
     """
-    code = (source.get("metadata") or {}).get("code")
+    code = source.get("code") or (source.get("metadata") or {}).get("code")
     if code:
         return code
     return re.sub(r"[^A-Z0-9]", "", source["display_name"].upper())[:18] or source["external_id"][:18]
