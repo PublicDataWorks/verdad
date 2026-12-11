@@ -175,6 +175,29 @@ class SupabaseClient:
         )
         return response.data[0]
 
+    def get_enabled_feed_sources(self, types):
+        # Like _reserve_work: a transient DB error means "nothing to poll this cycle", not a failed run
+        try:
+            response = self.client.table("sources").select("*").eq("enabled", True).in_("type", list(types)).execute()
+        except (APIError, httpx.TransportError) as e:
+            if not is_transient_db_error(e):
+                raise
+            print(f"Reading feed sources failed with {type(e).__name__}: {e}. Treating as no sources")
+            return []
+        return response.data or []
+
+    def insert_feed_items(self, rows):
+        """INSERT ... ON CONFLICT (source_id, external_item_id) DO NOTHING; returns only the rows inserted."""
+        response = (
+            self.client.table("feed_items")
+            .upsert(rows, on_conflict="source_id,external_item_id", ignore_duplicates=True)
+            .execute()
+        )
+        return response.data or []
+
+    def update_source(self, id, fields):
+        return self.client.table("sources").update(fields).eq("id", id).execute().data
+
     def get_active_prompt(self, stage: PromptStage, sub_stage: StrEnum | None = None):
         query = (
             self.client.table("prompt_versions")
