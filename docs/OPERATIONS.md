@@ -49,6 +49,16 @@ cd server && fly deploy -c fly.server.toml    # the server app builds from serve
   `403 {"error":"Room not found"}`. A request without a `room` (the frontend's inbox
   notifications) gets a token with no room permissions, and users carrying the `admin` role in `public.user_roles`
   still get the `*` wildcard for moderation. Deploy it with `cd server && fly deploy -c fly.server.toml`.
+- `verdad-server`'s `POST /api/feed-sources/resolve {"url": ...}` (VER-526) turns a pasted YouTube link (channel,
+  `@handle`, `/c/`, `/user/` or video URL) or podcast feed/page URL into what `admin_add_feed_source` needs:
+  `{type, platform_id, display_name, homepage_url, language, expected_hours_per_day, items_per_day, recent_items}`.
+  Admins only: the bearer token is checked with Supabase Auth and the `admin` role is read from `user_roles` (the
+  tables `get_roles()` reads); 401 without a valid token, 403 for non-admins. It fetches the pasted URL from the
+  server, so it refuses non-http(s) URLs, non-default ports, credentials in URLs and any host that resolves to a
+  private, loopback, link-local or reserved address (checked at connect time and on every redirect, at most 3),
+  with an 8 s timeout and a 2 MB body cap. Errors: `400 invalid_url|blocked_url`, `422 not_found` (no channel or
+  feed found), `502 upstream_error`. `FEED_RESOLVE_FIXTURES=<json>` answers every fetch from local files (local
+  test stacks without internet only; never set it on Fly). Needs no new secret.
 - Who has deploy rights and the Fly org/billing owner: **unknown** (org name `verdad` per CLAUDE.md).
 
 ## The 6-hourly restart cycle (`prefect` app, `cron` process)
@@ -319,6 +329,11 @@ station data: both recorders, `scripts/start_recording.sh` and the generic recor
    ```
 
    Until then a new station's snippets are not filterable by source (and a disabled station keeps appearing).
+
+   The same holds for YouTube channels and podcasts: a feed appears in the Source filter only after its first
+   pieces are recorded **and** the view is refreshed. Since VER-526 (`20261211150100`) each source in
+   `get_filtering_options().sources` also carries `type` (`radio`, `youtube` or `podcast`, from
+   `audio_files.source_id` -> `sources.type`), which the frontend uses to filter by source type.
 
 No Supabase schema change is involved: `audio_files` stores `radio_station_name`/`radio_station_code`/
 `location_state` per recording, denormalized by the recorder.
@@ -774,6 +789,18 @@ per version production has already applied (29), and `applied_versions.txt`.
 - `CREATE INDEX CONCURRENTLY` cannot run inside a transaction, so it cannot run under `supabase db push`. Keep
   such statements in their own file, apply them by hand, and `migration repair --status applied` afterwards.
 - Never edit a migration that has been applied; write a new one.
+
+### Feed sources in the frontend (VER-526)
+
+- `20261211150000_get_snippet_sources.sql`: `get_snippet_sources(p_snippet_ids uuid[])` (at most 200 ids) returns
+  `{<snippet id>: {source_type, source_name, source_code, original_url, original_offset_seconds, item_title,
+  published_at}}` for the snippet card's source line and its "open the original" link (YouTube `t=` link, podcast
+  episode page). anon gets only snippets on the public feed line; logged-in users follow `get_snippet`. Apply it
+  **after** `20261211110000_feed_downloader.sql` (#218): the function reads `audio_files.feed_item_id` and
+  `source_offset_seconds` and errors on its first call until they exist.
+- `20261211150100_filter_options_source_type.sql`: recreates `filter_options_cache` with a `source_type` column and
+  adds `type` to each `get_filtering_options().sources` item. Independent of the feed PRs. Run
+  `select refresh_filter_options_cache();` once a new feed has recorded pieces, or it is not in the Source filter.
 
 ### Human steps after a migration PR merges
 
