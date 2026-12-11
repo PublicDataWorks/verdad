@@ -380,6 +380,33 @@ Feed sources are rows in `sources` with `type` `youtube` or `podcast` (schema: m
 - Switch a source on or off with `update sources set enabled = ... where id = ...` (needs a human, like any
   production write). The poller picks it up on its next cycle.
 
+## Source fields (`sources`, VER-528)
+
+Migration `20261211120000` adds fields that fit radio, YouTube and podcasts. `code` is short, unique and stable:
+the call sign for radio (`KABA`, `WRUM-HD2`), else the old `external_id` (`ARAB`); for feeds the display name in
+capitals without spaces (`VOZMEDIA`), the same value the feed downloader writes to `audio_files.radio_station_code`.
+`call_sign`, `hd_subchannel`, `frequency` and `band` are parsed from `external_id`; `platform_id` is the stream
+URL (radio), channel id (YouTube) or feed URL (podcast). `status` (`candidate`, `probation`, `active`, `paused`,
+`retired`) and `enabled` are kept in step by the `sources_sync_status_enabled` trigger: set `status` (with
+`status_reason`) and `enabled` follows, so the recorders, poller and downloader, which read `enabled`, need no
+change. `languages` and `market` start empty. `external_id` and the `audio_files` label columns are unchanged.
+
+## Feed admin RPCs (VER-529)
+
+Migration `20261211140000` (needs `20261211120000`) gives the admin page four RPCs. Each refuses anyone without
+the `admin` role, needs a reason, and writes a row to `source_changes` (who, when, why, old and new status).
+
+- `admin_add_feed_source(p_type, p_platform_id, p_display_name, p_reason, ...)`: YouTube by channel id (`UC` + 22
+  characters; the page turns a pasted link or `@handle` into the id before calling) or podcast by feed URL. The
+  source is `active` at once with `metadata.max_hours_per_day = 4`. Only PDW raises that cap, in SQL.
+- `admin_suggest_radio_station(p_display_name, p_reason, ...)`: adds a radio row as `candidate`. It records
+  nothing: PDW tests the stream, adds it to `config/stations.yaml` and sets it `active` with the service role.
+- `admin_set_source_status(p_source_id, p_status, p_reason)`: `active`, `paused` or `retired` (remove). An admin
+  cannot start a radio candidate or set `probation`.
+- `get_source_changes(p_source_id)`: the log for one source, newest first.
+
+The table has RLS on and no policies, so it is read only through `get_source_changes` or with the service role.
+
 ## Switching models
 
 Every Gemini call resolves its model at call time in `src/processing_pipeline/model_config.py`, from an env var on
