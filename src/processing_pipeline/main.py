@@ -7,7 +7,7 @@ from processing_pipeline.stage_2 import audio_clipping, undo_audio_clipping
 from processing_pipeline.stage_3 import in_depth_analysis
 from processing_pipeline.stage_5 import embedding
 from processing_pipeline.stage_4 import analysis_review
-from processing_pipeline.feed_poller import feed_poller
+from processing_pipeline.feed_poller import feed_backfill, feed_poller
 from processing_pipeline.feed_downloader import feed_downloader
 load_dotenv()
 
@@ -103,7 +103,13 @@ if __name__ == "__main__":
                 concurrency_limit=1,
                 parameters=dict(repeat=True),
             )
-            serve(deployment, limit=1)
+            # Started by hand (or the feed admin page) for one source; dry run unless apply=True (VER-524)
+            backfill = feed_backfill.to_deployment(
+                name="Feed Backfill",
+                concurrency_limit=1,
+                parameters=dict(source_id=None, days=90, apply=False, cost_per_audio_hour=None),
+            )
+            serve(deployment, backfill, limit=2)
         case "feed_downloader":
             # Claims feed_items with FOR UPDATE SKIP LOCKED, so more runs can share the work (VER-522)
             deployment = feed_downloader.to_deployment(
