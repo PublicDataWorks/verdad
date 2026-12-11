@@ -802,6 +802,32 @@ per version production has already applied (29), and `applied_versions.txt`.
   adds `type` to each `get_filtering_options().sources` item. Independent of the feed PRs. Run
   `select refresh_filter_options_cache();` once a new feed has recorded pieces, or it is not in the Source filter.
 
+### Channels mode (v1, admin-only)
+
+`20261212100000_channels.sql` adds saved, shareable feed filters ("channels"). Design:
+`feed-frontend/channels-design.md`. Static checks: `tests/test_channels_sql.py`.
+
+- Four tables (`channels`, `channel_members`, `channel_visits`, `channel_digest_settings`), RLS on with no policies
+  and no grants to `anon`/`authenticated`. The browser only goes through eleven `SECURITY DEFINER` RPCs:
+  `list_channels`, `get_channel`, `create_channel`, `update_channel`, `delete_channel`, `add_channel_member`,
+  `remove_channel_member`, `set_channel_published`, `get_channel_starred`, `mark_channel_seen`,
+  `set_channel_digest`. Execute is revoked from `anon`; the internal helpers are not callable by `authenticated`.
+- The admin-only gate is one function, `can_use_channels(user)`. To open channels to every logged-in user, change
+  that function only (and move the frontend routes out of `AdminRoute`). `require_channel_creator()` is the hook
+  for limiting create/publish to a future editor role. A user with no access to a channel gets `Channel not found`,
+  the same as for a channel that does not exist.
+- "Published" only lists a channel for other admins. Nothing is public, and nothing sends email: the digest
+  settings are stored for a sender that does not exist yet.
+- `get_channel_starred` calls `get_snippets` (unchanged) with `starredBy: [by_me, by_others]`, page 0 of 100,
+  `latest`, no count, and keeps the snippets the owner or a member starred. Limits: only the 100 most recent
+  matching snippets starred by anyone are considered, so member stars on older snippets drop out of the section
+  once 100 newer starred snippets match; `total` counts within those 100. The cost is one uncounted
+  `get_snippets` page; with few starred snippets in the filter, the index walk visits most of the visible feed, so
+  run `EXPLAIN ANALYZE` on a starred `get_snippets` call with production data before opening channels widely.
+- Caps: 50 channels per owner, 50 members per channel, 200 items per filter array, names 80 characters,
+  descriptions 500, search terms 200. Saved `labels` must be ids of existing labels.
+- Deleting an account deletes the channels it owns (FK cascade); there is no ownership transfer yet.
+
 ### Human steps after a migration PR merges
 
 Needs `SUPABASE_ACCESS_TOKEN` and the database password.
