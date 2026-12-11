@@ -20,6 +20,7 @@ primary_region = 'sea'
   analysis_review_2 = ''
   embedding = ''
   feed_poller = ''
+  feed_downloader = ''
 
 [[vm]]
   processes = ["initial_disinformation_detection", "initial_disinformation_detection_2"]
@@ -65,6 +66,14 @@ primary_region = 'sea'
   memory = '512mb'
   cpu_kind = 'shared'
   cpus = 1
+
+[[vm]]
+  # Feed downloader (VER-522): yt-dlp + ffmpeg transcoding, one item at a time per run. A 5-hour livestream is
+  # about 300 MB of source audio on disk while it is cut into pieces.
+  processes = ["feed_downloader"]
+  memory = '1gb'
+  cpu_kind = 'shared'
+  cpus = 2
 
 # Restart on every exit, without a retry cap (VER-429). The default (on-failure, max 10 retries) used up
 # its retries while Postgres was down during Fly's host reboots on 2026-10-16 and left the machines
