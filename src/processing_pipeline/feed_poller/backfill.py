@@ -45,7 +45,7 @@ class Estimate:
         cost = f"${self.cost:,.2f}" if self.cost is not None else "unknown (pass --cost-per-hour)"
         lines = [
             f"{source['display_name']}: last {days} days",
-            f"  {self.items} items ({self.already_known} already in feed_items), {self.known_hours:.1f} h of audio"
+            f"  {self.items} items ({self.already_known} already queued or downloaded), {self.known_hours:.1f} h of audio"
             + (f", plus {self.unknown_duration} items of unknown length" if self.unknown_duration else ""),
             f"  estimated cost: {cost}",
             f"  new uploads average {self.daily_new_hours:.1f} h/day; "
@@ -138,7 +138,9 @@ def backfill_source(supabase_client, source_id, days=DEFAULT_DAYS, apply=False, 
     cutoff = now - timedelta(days=days)
     entries = list_entries(source, cutoff)
     known = supabase_client.get_feed_item_statuses(source_id, [e.external_item_id for e in entries])
-    result = estimate(source, entries, set(known), cost_per_audio_hour, days)
+    # Items stored as skipped are requeued by --apply below, so they count as audio still to download
+    result = estimate(source, entries, {i for i, status in known.items() if status != "skipped"}, cost_per_audio_hour,
+                      days)
     print(result.summary(source, days))
 
     if not apply:

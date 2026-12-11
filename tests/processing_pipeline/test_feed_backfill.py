@@ -139,6 +139,13 @@ class TestBackfillSource:
         client.requeue_skipped_feed_items.assert_called_once_with("src-1", ["a"])
         assert "inserted 1 new items, requeued 1 skipped items" in capsys.readouterr().out
 
+    def test_estimate_counts_skipped_items_the_backfill_will_requeue(self):
+        # The poller stores old feed entries as skipped; the backfill makes them new, so they cost money too
+        client = self.client(known={"a": "skipped"})
+        with patch.object(backfill, "list_entries", return_value=self.entries()):
+            result = backfill.backfill_source(client, "src-1", days=90, cost_per_audio_hour=6.0, now=NOW)
+        assert result.cost == pytest.approx(1.0)  # 600 s at $6 per hour
+
     def test_unknown_source(self):
         client = MagicMock()
         client.get_source.return_value = None
