@@ -406,6 +406,20 @@ the `admin` role, needs a reason, and writes a row to `source_changes` (who, whe
 - `get_source_changes(p_source_id)`: the log for one source, newest first.
 
 The table has RLS on and no policies, so it is read only through `get_source_changes` or with the service role.
+## Source stats (`get_source_stats()`, VER-527)
+
+One call returns, per row of `sources`: recordings, audio hours (from file size; every recorder writes 64 kbps),
+clips and clips that reached the public feed over 7 and 30 days, the last recording in the window, and for
+feeds the last successful poll and failures in a row. `stopped` flags an enabled radio station with nothing
+recorded in 24 hours. Recordings match a source by `audio_files.source_id`, else radio `external_id` =
+`radio_station_code`. "Public" uses `snippet_reaches_public_feed()` (the `get_snippets` rule; a test keeps them
+equal) and excludes hidden clips. Admins and `service_role` only.
+
+```sql
+select e->'source'->>'display_name' as source, e->>'recordings_7d' as rec_7d, e->>'audio_hours_7d' as hours_7d,
+       e->>'clips_7d' as clips_7d, e->>'public_clips_7d' as public_7d, e->>'stopped' as stopped
+from jsonb_array_elements(get_source_stats()) e;   -- as service_role, e.g. in the SQL editor
+```
 
 ## Switching models
 
