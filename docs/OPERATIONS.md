@@ -327,6 +327,17 @@ The five dead `lite` stations (WOLS, WNZK, WGSP, WYMY, KMRO) were disabled on 20
 stations with no audio for months (KENO, KNNR, WURN, KFUE, WDJA) on 2026-10-09 (VER-425). Both take effect only
 after a deploy.
 
+## Source fields (`sources`, VER-528)
+
+Migration `20261211120000` adds fields that fit radio, YouTube and podcasts. `code` is short, unique and stable:
+the call sign for radio (`KABA`, `WRUM-HD2`), else the old `external_id` (`ARAB`); for feeds the display name in
+capitals without spaces (`VOZMEDIA`), the same value the feed downloader writes to `audio_files.radio_station_code`.
+`call_sign`, `hd_subchannel`, `frequency` and `band` are parsed from `external_id`; `platform_id` is the stream
+URL (radio), channel id (YouTube) or feed URL (podcast). `status` (`candidate`, `probation`, `active`, `paused`,
+`retired`) and `enabled` are kept in step by the `sources_sync_status_enabled` trigger: set `status` (with
+`status_reason`) and `enabled` follows, so the recorders, poller and downloader, which read `enabled`, need no
+change. `languages` and `market` start empty. `external_id` and the `audio_files` label columns are unchanged.
+
 ## Switching models
 
 Every Gemini call resolves its model at call time in `src/processing_pipeline/model_config.py`, from an env var on
