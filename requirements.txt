@@ -29,6 +29,7 @@ tiktoken==0.8.0
 pydantic==2.12.5
 pyyaml==6.0.3 # Direct dep of src/stations.py
 feedparser==6.0.14 # YouTube and podcast feeds (feed_poller)
+yt-dlp[default]==2026.12.6 # feed_downloader; [default] brings yt-dlp-ejs, the JS challenge solver. Bump often: YouTube changes break old versions
 pytest-cov==6.0.0
 ruff==0.16.7
 # google-cloud-bigquery-storage==2.26.0

@@ -9,6 +9,7 @@ STAGE_3_IN_DEPTH="Stage 3: In-depth Analysis/Stage 3: In-Depth Analysis"
 STAGE_4_REVIEW="Stage 4: Analysis Review/Stage 4: Analysis Review"
 STAGE_5_EMBEDDING="Stage 5: Embedding/Stage 5: Embedding"
 FEED_POLLER="Feed Poller/Feed Poller"
+FEED_DOWNLOADER="Feed Downloader/Feed Downloader"
 
 # Number of flow runs to trigger per stage (configurable via env vars, 0 to skip)
 STAGE_1_FLOW_RUNS="${STAGE_1_FLOW_RUNS:-2}"
@@ -18,6 +19,7 @@ STAGE_4_FLOW_RUNS="${STAGE_4_FLOW_RUNS:-1}"
 STAGE_5_FLOW_RUNS="${STAGE_5_FLOW_RUNS:-1}"
 # One poller loop covers every enabled YouTube and podcast source (VER-333); it idles while none is enabled
 FEED_POLLER_FLOW_RUNS="${FEED_POLLER_FLOW_RUNS:-1}"
+FEED_DOWNLOADER_FLOW_RUNS="${FEED_DOWNLOADER_FLOW_RUNS:-1}"
 
 # Stage 1 GPU workers outside Fly (VER-446): comma-separated WORKER_NAMEs, one run each; empty skips them
 GPU_WORKER_NAMES="${GPU_WORKER_NAMES:-}"
@@ -129,6 +131,7 @@ start_deployment_instances "$STAGE_5_EMBEDDING" "$STAGE_5_FLOW_RUNS" "Stage 5"
 
 # Feeds: YouTube and podcast poller
 start_deployment_instances "$FEED_POLLER" "$FEED_POLLER_FLOW_RUNS" "Feed poller"
+start_deployment_instances "$FEED_DOWNLOADER" "$FEED_DOWNLOADER_FLOW_RUNS" "Feed downloader"
 
 log "========================================="
 log "All processing deployments have been triggered!"

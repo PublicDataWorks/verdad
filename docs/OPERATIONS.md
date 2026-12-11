@@ -349,6 +349,24 @@ Feed sources are rows in `sources` with `type` `youtube` or `podcast` (schema: m
   Episodes without audio are logged and skipped. To add one (needs a human):
   `insert into sources (type, external_id, display_name, location_state, feed_urls, enabled)
   values ('podcast', '<feed url>', '<show name>', '<state or null>', '["<feed url>"]', false);`
+- **Downloader** (`feed_downloader` process group, deployment `Feed Downloader/Feed Downloader`, VER-522;
+  migrations `20261211110000` and `20261211110100`). Claims one `new` item at a time with
+  `fetch_a_new_feed_item_and_reserve_it` (newest first, `FOR UPDATE SKIP LOCKED`, only enabled sources, only items
+  whose `next_attempt_at` has passed, only sources under their daily cap). YouTube goes through
+  `yt-dlp -f "bestaudio[format_note*=original]/bestaudio"` (never the dubbed default track); podcasts fetch
+  `media_url`. ffmpeg makes 64 kbps mono MP3 in equal pieces of 30 minutes or less, uploaded to
+  `feeds/<type>/<code>/<feed_item_id>_<offset>.mp3` and inserted into `audio_files` with `source_id`,
+  `feed_item_id` and `source_offset_seconds`; `radio_station_name` = display name and `radio_station_code` =
+  `metadata.code` or the display name in capitals without spaces, so Stage 1 and 3 need no change.
+  - **Daily cap**: `sources.metadata.max_hours_per_day` (default 4) hours of audio downloaded in the last 24 hours.
+    A source at its cap is skipped by the claim; the downloader logs it once when the list of capped sources
+    changes. An item longer than `metadata.max_item_hours` (default: the daily cap) is marked `skipped`.
+  - **Retries**: a failed item goes back to `new` with `next_attempt_at` 15, then 30 min later, and to `failed`
+    after 3 attempts. A livestream that has not ended goes back to `new` for an hour without using an attempt.
+    "Sign in to confirm you're not a bot" pauses the loop for 10 minutes. `sweep_stuck_feed_items` (run by the
+    flow hourly) requeues items left in `downloading` for 2 hours by a cancelled run.
+  - A retried item never duplicates pieces: pieces already in `audio_files` for that `feed_item_id` are kept.
+  - Bump `yt-dlp` in `requirements.txt` when YouTube downloads start failing; old versions break.
 - Switch a source on or off with `update sources set enabled = ... where id = ...` (needs a human, like any
   production write). The poller picks it up on its next cycle.
 
