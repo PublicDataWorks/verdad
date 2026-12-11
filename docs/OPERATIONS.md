@@ -327,6 +327,21 @@ The five dead `lite` stations (WOLS, WNZK, WGSP, WYMY, KMRO) were disabled on 20
 stations with no audio for months (KENO, KNNR, WURN, KFUE, WDJA) on 2026-10-09 (VER-425). Both take effect only
 after a deploy.
 
+## Source stats (`get_source_stats()`, VER-527)
+
+One call returns, per row of `sources`: recordings, audio hours (from file size; every recorder writes 64 kbps),
+clips and clips that reached the public feed over 7 and 30 days, the last recording in the window, and for
+feeds the last successful poll and failures in a row. `stopped` flags an enabled radio station with nothing
+recorded in 24 hours. Recordings match a source by `audio_files.source_id`, else radio `external_id` =
+`radio_station_code`. "Public" uses `snippet_reaches_public_feed()` (the `get_snippets` rule; a test keeps them
+equal) and excludes hidden clips. Admins and `service_role` only.
+
+```sql
+select e->'source'->>'display_name' as source, e->>'recordings_7d' as rec_7d, e->>'audio_hours_7d' as hours_7d,
+       e->>'clips_7d' as clips_7d, e->>'public_clips_7d' as public_7d, e->>'stopped' as stopped
+from jsonb_array_elements(get_source_stats()) e;   -- as service_role, e.g. in the SQL editor
+```
+
 ## Switching models
 
 Every Gemini call resolves its model at call time in `src/processing_pipeline/model_config.py`, from an env var on
