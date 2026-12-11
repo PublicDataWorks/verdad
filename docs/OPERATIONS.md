@@ -8,7 +8,7 @@ Items marked **unknown** are not recorded anywhere in the repo; ask a maintainer
 | Fly app (config) | Dockerfile | Entrypoint | Process groups (`FLY_PROCESS_GROUP`) |
 |---|---|---|---|
 | `prefect` (`fly.prefect.toml`) | `Dockerfile.prefect` (prefecthq/prefect:3.4.24-python3.11 + supercronic + flyctl) | `server`: `scripts/start_prefect_server.sh` (port 4200, health `/api/health`); `cron`: `scripts/start_cron.sh` | `server`, `cron` |
-| `processing-worker` (`fly.processing_worker.toml`) | `Dockerfile.processing_worker` (python3.12 + node22 + ffmpeg + `@google/gemini-cli@0.20.0`) | `scripts/trigger_processing_worker.sh` -> waits for `https://prefect.fly.dev/api/health` -> `python src/processing_pipeline/main.py` | `initial_disinformation_detection`, `initial_disinformation_detection_2`, `audio_clipping`, `in_depth_analysis`, `regenerate_timestamped_transcript`, `redo_main_detection`, `undo_disinformation_detection`, `undo_audio_clipping`, `analysis_review`, `analysis_review_2`, `embedding` |
+| `processing-worker` (`fly.processing_worker.toml`) | `Dockerfile.processing_worker` (python3.12 + node22 + ffmpeg + `@google/gemini-cli@0.20.0`) | `scripts/trigger_processing_worker.sh` -> waits for `https://prefect.fly.dev/api/health` -> `python src/processing_pipeline/main.py` | `initial_disinformation_detection`, `initial_disinformation_detection_2`, `audio_clipping`, `in_depth_analysis`, `regenerate_timestamped_transcript`, `redo_main_detection`, `undo_disinformation_detection`, `undo_audio_clipping`, `analysis_review`, `analysis_review_2`, `embedding`, `feed_poller` |
 | `recording-worker` (`fly.recording_worker.toml`) | `Dockerfile.recording_worker` (python:3.12-slim + ffmpeg) | `scripts/recording.sh` -> `python src/recording.py` | `max_recorder` (`recorder: max` stations, currently 34 enabled, 8 GB), `lite_recorder` (`recorder: lite`, currently 14 enabled, 6 GB) |
 | `generic-recording-worker` (`fly.generic_recording_worker.toml`) | `Dockerfile.generic_recording_worker` (ubuntu + Chrome + pulseaudio) | `scripts/generic_recording.sh` -> `python src/generic_recording.py` | `radio_khot`, `radio_kisf`, `radio_krgt`, `radio_wkaq`, `radio_wado`, `radio_waqi` (one machine each; the `process_group` of each `recorder: generic` station in `config/stations.yaml`) |
 | `verdad-searxng` (`fly.searxng.toml`) | `Dockerfile.searxng` (searxng/searxng:2026.9.20 + `searxng/config/settings.yml`) | image default | none; serves `https://verdad-searxng.fly.dev` used via `SEARXNG_URL` (stage 3 tools, stage 4 MCP) |
@@ -326,6 +326,100 @@ No Supabase schema change is involved: `audio_files` stores `radio_station_name`
 The five dead `lite` stations (WOLS, WNZK, WGSP, WYMY, KMRO) were disabled on 2026-09-24, and five `max`
 stations with no audio for months (KENO, KNNR, WURN, KFUE, WDJA) on 2026-10-09 (VER-425). Both take effect only
 after a deploy.
+
+## YouTube and podcast feeds
+
+Feed sources are rows in `sources` with `type` `youtube` or `podcast` (schema: migration
+`20260917034500_sources_feed_items.sql`). Radio does not use this path yet.
+
+- **Poller** (`feed_poller` process group, deployment `Feed Poller/Feed Poller`, VER-333): one loop for every
+  enabled feed source. Each cycle (60 s) it polls the sources whose `poll_interval_seconds` has passed since
+  `last_polled_at`, fetches each URL in `feed_urls`, and inserts one `feed_items` row per video or episode
+  (`ON CONFLICT (source_id, external_item_id) DO NOTHING`, so re-polling is free). Items published more than
+  `metadata.poll_max_age_days` (default 7) before their first poll are inserted as `skipped`; history is the
+  backfill's job. On success it sets `last_success_at` and resets `consecutive_failures`; on failure it
+  increments them, stores `last_error`, and waits `poll_interval_seconds * 2^failures` (capped at 6 h) before
+  the next try. One failing source never stops the others.
+- A YouTube source has two feed URLs: `UULF<channel>` (uploads without Shorts) and `UULV<channel>` (livestream
+  recordings). The native feed holds 15 entries, is not date-ordered, and has no duration
+  (VER-331), so items are deduped by video id and durations come from the downloader.
+- A podcast source has one feed URL (RSS 2.0 or Atom, VER-523). Each episode with an audio enclosure becomes a
+  feed item: `external_item_id` = the `guid` (else the enclosure URL), `item_url` = the episode page (else the
+  enclosure), `media_url` = the enclosure the downloader fetches, `duration_seconds` from `itunes:duration`.
+  Episodes without audio are logged and skipped. To add one (needs a human):
+  `insert into sources (type, external_id, display_name, location_state, feed_urls, enabled)
+  values ('podcast', '<feed url>', '<show name>', '<state or null>', '["<feed url>"]', false);`
+- **Downloader** (`feed_downloader` process group, deployment `Feed Downloader/Feed Downloader`, VER-522;
+  migrations `20261211110000` and `20261211110100`). Claims one `new` item at a time with
+  `fetch_a_new_feed_item_and_reserve_it` (newest first, `FOR UPDATE SKIP LOCKED`, only enabled sources, only items
+  whose `next_attempt_at` has passed, only sources under their daily cap). YouTube goes through
+  `yt-dlp -f "bestaudio[format_note*=original]/bestaudio"` (never the dubbed default track); podcasts fetch
+  `media_url`. ffmpeg makes 64 kbps mono MP3 in equal pieces of 30 minutes or less, uploaded to
+  `feeds/<type>/<code>/<feed_item_id>_<offset>.mp3` and inserted into `audio_files` with `source_id`,
+  `feed_item_id` and `source_offset_seconds`; `radio_station_name` = display name and `radio_station_code` =
+  `metadata.code` or the display name in capitals without spaces, so Stage 1 and 3 need no change.
+  - **Daily cap**: `sources.metadata.max_hours_per_day` (default 4) hours of audio downloaded in the last 24 hours.
+    A source at its cap is skipped by the claim; the downloader logs it once when the list of capped sources
+    changes. An item longer than `metadata.max_item_hours` (default: the daily cap) is marked `skipped`.
+  - **Retries**: a failed item goes back to `new` with `next_attempt_at` 15, then 30 min later, and to `failed`
+    after 3 attempts. A livestream that has not ended goes back to `new` for an hour without using an attempt.
+    "Sign in to confirm you're not a bot" pauses the loop for 10 minutes. `sweep_stuck_feed_items` (run by the
+    flow hourly) requeues items left in `downloading` for 2 hours by a cancelled run.
+  - A retried item never duplicates pieces: pieces already in `audio_files` for that `feed_item_id` are kept.
+  - Bump `yt-dlp` in `requirements.txt` when YouTube downloads start failing; old versions break.
+- **Backfill** (deployment `Feed Backfill/Feed Backfill`, served by the `feed_poller` machine, VER-524): one-time
+  history for one source. Dry run by default: prints items, hours of audio, cost (with `cost_per_audio_hour` or
+  `$FEED_COST_PER_AUDIO_HOUR`) and how long the daily cap needs to drain it, given what new uploads already use.
+  With `apply=True` it inserts the items as `new` (and requeues items the poller had skipped for their age); the
+  downloader then fetches them newest first, under the same cap. YouTube history comes from
+  `yt-dlp --flat-playlist` (no player requests), stopping at the cutoff; podcasts filter their own RSS.
+  `python -m processing_pipeline.feed_poller.backfill --source-id <uuid> --days 90` from `src/` does the same.
+  90-day listing on Dec 11: VOZ Media 392 items / 244 h, Telemundo 39 Dallas 933 / 46 h, Univision 41 San
+  Antonio 872 / 307 h. VOZ and Univision upload 2.7 and 3.4 h a day, so at the default 4 h cap a 90-day
+  backfill would take months.
+- Switch a source on or off with `update sources set enabled = ... where id = ...` (needs a human, like any
+  production write). The poller picks it up on its next cycle.
+
+## Source fields (`sources`, VER-528)
+
+Migration `20261211120000` adds fields that fit radio, YouTube and podcasts. `code` is short, unique and stable:
+the call sign for radio (`KABA`, `WRUM-HD2`), else the old `external_id` (`ARAB`); for feeds the display name in
+capitals without spaces (`VOZMEDIA`), the same value the feed downloader writes to `audio_files.radio_station_code`.
+`call_sign`, `hd_subchannel`, `frequency` and `band` are parsed from `external_id`; `platform_id` is the stream
+URL (radio), channel id (YouTube) or feed URL (podcast). `status` (`candidate`, `probation`, `active`, `paused`,
+`retired`) and `enabled` are kept in step by the `sources_sync_status_enabled` trigger: set `status` (with
+`status_reason`) and `enabled` follows, so the recorders, poller and downloader, which read `enabled`, need no
+change. `languages` and `market` start empty. `external_id` and the `audio_files` label columns are unchanged.
+
+## Feed admin RPCs (VER-529)
+
+Migration `20261211140000` (needs `20261211120000`) gives the admin page four RPCs. Each refuses anyone without
+the `admin` role, needs a reason, and writes a row to `source_changes` (who, when, why, old and new status).
+
+- `admin_add_feed_source(p_type, p_platform_id, p_display_name, p_reason, ...)`: YouTube by channel id (`UC` + 22
+  characters; the page turns a pasted link or `@handle` into the id before calling) or podcast by feed URL. The
+  source is `active` at once with `metadata.max_hours_per_day = 4`. Only PDW raises that cap, in SQL.
+- `admin_suggest_radio_station(p_display_name, p_reason, ...)`: adds a radio row as `candidate`. It records
+  nothing: PDW tests the stream, adds it to `config/stations.yaml` and sets it `active` with the service role.
+- `admin_set_source_status(p_source_id, p_status, p_reason)`: `active`, `paused` or `retired` (remove). An admin
+  cannot start a radio candidate or set `probation`.
+- `get_source_changes(p_source_id)`: the log for one source, newest first.
+
+The table has RLS on and no policies, so it is read only through `get_source_changes` or with the service role.
+## Source stats (`get_source_stats()`, VER-527)
+
+One call returns, per row of `sources`: recordings, audio hours (from file size; every recorder writes 64 kbps),
+clips and clips that reached the public feed over 7 and 30 days, the last recording in the window, and for
+feeds the last successful poll and failures in a row. `stopped` flags an enabled radio station with nothing
+recorded in 24 hours. Recordings match a source by `audio_files.source_id`, else radio `external_id` =
+`radio_station_code`. "Public" uses `snippet_reaches_public_feed()` (the `get_snippets` rule; a test keeps them
+equal) and excludes hidden clips. Admins and `service_role` only.
+
+```sql
+select e->'source'->>'display_name' as source, e->>'recordings_7d' as rec_7d, e->>'audio_hours_7d' as hours_7d,
+       e->>'clips_7d' as clips_7d, e->>'public_clips_7d' as public_7d, e->>'stopped' as stopped
+from jsonb_array_elements(get_source_stats()) e;   -- as service_role, e.g. in the SQL editor
+```
 
 ## Switching models
 

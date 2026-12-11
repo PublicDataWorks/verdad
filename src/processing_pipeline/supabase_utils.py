@@ -157,23 +157,99 @@ class SupabaseClient:
         recording_day_of_week,
         file_path,
         file_size,
+        source_id=None,
+        feed_item_id=None,
+        source_offset_seconds=None,
     ):
+        row = {
+            "radio_station_name": radio_station_name,
+            "radio_station_code": radio_station_code,
+            "location_state": location_state,
+            "recorded_at": recorded_at,
+            "recording_day_of_week": recording_day_of_week,
+            "file_path": file_path,
+            "file_size": file_size,
+        }
+        # Feed pieces only (VER-522): radio inserts stay unchanged, so they work before and after the migration
+        extra = {"source_id": source_id, "feed_item_id": feed_item_id, "source_offset_seconds": source_offset_seconds}
+        row |= {key: value for key, value in extra.items() if value is not None}
+        response = self.client.table("audio_files").insert(row).execute()
+        return response.data[0]
+
+    def get_enabled_feed_sources(self, types):
+        # Like _reserve_work: a transient DB error means "nothing to poll this cycle", not a failed run
+        try:
+            response = self.client.table("sources").select("*").eq("enabled", True).in_("type", list(types)).execute()
+        except (APIError, httpx.TransportError) as e:
+            if not is_transient_db_error(e):
+                raise
+            print(f"Reading feed sources failed with {type(e).__name__}: {e}. Treating as no sources")
+            return []
+        return response.data or []
+
+    def insert_feed_items(self, rows):
+        """INSERT ... ON CONFLICT (source_id, external_item_id) DO NOTHING; returns only the rows inserted."""
         response = (
-            self.client.table("audio_files")
-            .insert(
-                {
-                    "radio_station_name": radio_station_name,
-                    "radio_station_code": radio_station_code,
-                    "location_state": location_state,
-                    "recorded_at": recorded_at,
-                    "recording_day_of_week": recording_day_of_week,
-                    "file_path": file_path,
-                    "file_size": file_size,
-                }
-            )
+            self.client.table("feed_items")
+            .upsert(rows, on_conflict="source_id,external_item_id", ignore_duplicates=True)
             .execute()
         )
-        return response.data[0]
+        return response.data or []
+
+    def update_source(self, id, fields):
+        return self.client.table("sources").update(fields).eq("id", id).execute().data
+
+    def get_source(self, id):
+        response = self.client.table("sources").select("*").eq("id", id).execute()
+        return response.data[0] if response.data else None
+
+    def get_feed_item_statuses(self, source_id, external_item_ids, chunk_size=200):
+        """{external_item_id: status} for the given ids of one source (chunked: the ids go in the URL)."""
+        statuses = {}
+        for start in range(0, len(external_item_ids), chunk_size):
+            chunk = external_item_ids[start : start + chunk_size]
+            response = (
+                self.client.table("feed_items")
+                .select("external_item_id, status")
+                .eq("source_id", source_id)
+                .in_("external_item_id", chunk)
+                .execute()
+            )
+            statuses |= {row["external_item_id"]: row["status"] for row in response.data or []}
+        return statuses
+
+    def requeue_skipped_feed_items(self, source_id, external_item_ids):
+        response = (
+            self.client.table("feed_items")
+            .update({"status": "new", "last_error": None})
+            .eq("source_id", source_id)
+            .eq("status", "skipped")
+            .in_("external_item_id", external_item_ids)
+            .execute()
+        )
+        return response.data or []
+
+    def get_a_new_feed_item_and_reserve_it(self):
+        """{"item": feed_items row, "source": sources row}, or None when nothing is claimable (VER-522)."""
+        return self._reserve_work("fetch_a_new_feed_item_and_reserve_it")
+
+    def update_feed_item(self, id, fields):
+        return self.client.table("feed_items").update(fields).eq("id", id).execute().data
+
+    def sweep_stuck_feed_items(self):
+        return self.client.rpc("sweep_stuck_feed_items").execute().data
+
+    def get_feed_sources_at_daily_cap(self):
+        return self.client.rpc("feed_sources_at_daily_cap").execute().data or []
+
+    def get_audio_files_for_feed_item(self, feed_item_id):
+        response = (
+            self.client.table("audio_files")
+            .select("id, source_offset_seconds")
+            .eq("feed_item_id", feed_item_id)
+            .execute()
+        )
+        return response.data or []
 
     def get_active_prompt(self, stage: PromptStage, sub_stage: StrEnum | None = None):
         query = (
