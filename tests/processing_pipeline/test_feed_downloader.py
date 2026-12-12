@@ -104,6 +104,17 @@ class TestHelpers:
             with pytest.raises(RuntimeError, match="ERROR: gone"):
                 tasks.run(["/usr/bin/ffmpeg"], 10)
 
+    def test_run_keeps_the_error_line_not_the_hint_after_it(self):
+        # yt-dlp's output for a region-blocked video, as seen from a cloud IP on Dec 12
+        stderr = (
+            "ERROR: [youtube] 3A2LicAgPFU: The uploader has not made this video available in your country\n"
+            "This video is available in Puerto Rico, United States.\n"
+            "You might want to use a VPN or a proxy server (with --proxy) to workaround.\n"
+        )
+        with patch.object(tasks.subprocess, "run", return_value=completed(returncode=1, stderr=stderr)):
+            with pytest.raises(RuntimeError, match="not made this video available in your country"):
+                tasks.run(["/usr/bin/python", "-m", "yt_dlp"], 10)
+
 
 class TestResolveYoutube:
     def resolve(self, info, source=SOURCE, tmp_path=None):

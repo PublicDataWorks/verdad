@@ -78,14 +78,20 @@ def run(command, timeout):
     if result.returncode != 0:
         stderr = result.stderr or ""
         if BOT_CHECK_TEXT in stderr:
-            raise BotCheckError("YouTube bot check: " + last_line(stderr))
-        raise RuntimeError(f"{os.path.basename(command[0])} failed: {last_line(stderr)}")
+            raise BotCheckError("YouTube bot check: " + error_line(stderr))
+        raise RuntimeError(f"{os.path.basename(command[0])} failed: {error_line(stderr)}")
     return result.stdout
 
 
-def last_line(text):
+def error_line(text):
+    """The line that says what went wrong: yt-dlp's last "ERROR:" line, else the last line.
+
+    yt-dlp can follow its ERROR with hints ("You might want to use a VPN or a proxy server..."), which on their own
+    do not tell an admin that the video is region-blocked.
+    """
     lines = [line for line in (text or "").strip().splitlines() if line.strip()]
-    return lines[-1][:500] if lines else "no output"
+    errors = [line for line in lines if line.lstrip().startswith("ERROR:")]
+    return (errors or lines or ["no output"])[-1][:500]
 
 
 def yt_dlp_base():
