@@ -26,7 +26,8 @@ Status is written with `set_audio_file_status`, `set_stage_1_llm_response_status
 (each takes an optional `error_message`, and only writes the column when one is passed). Use the
 `ProcessingStatus` StrEnum in `processing_pipeline/constants.py`, not literals: `New`, `Processing`,
 `Processed`, `Error`, `Ready for review`, `Reviewing`. `submit_snippet_review` and `reset_snippet` set
-`Processed` / `New` directly.
+`Processed` / `New` directly. `snippets` also has `Held` (VER-540): it exists in the database only, the
+`snippets_station_hold` trigger sets it and no Python code writes it, so it is not in the StrEnum.
 
 ## Loop semantics
 
