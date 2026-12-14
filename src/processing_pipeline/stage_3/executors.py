@@ -3,7 +3,6 @@ import json
 import time
 from collections import Counter
 from dataclasses import dataclass
-from http import HTTPStatus
 
 from google import genai
 from google.genai import errors
@@ -24,7 +23,13 @@ from google.genai.types import (
 )
 from pydantic import ValidationError
 
-from processing_pipeline.gemini_retry import FLEX_HTTP_OPTIONS, is_transient
+from processing_pipeline.gemini_retry import (
+    FLEX_HTTP_OPTIONS,
+    FLEX_RETRY_DELAY_S,
+    FLEX_RETRY_MAX_DELAY_S,
+    flex_at_capacity,
+    is_transient,
+)
 from processing_pipeline.model_config import (
     STAGE3_FLEX_DEFAULTS,
     ModelName,
@@ -97,8 +102,6 @@ class FlexBreaker:
 
 
 FLEX_BREAKER = FlexBreaker()
-FLEX_RETRY_DELAY_S = 15
-FLEX_RETRY_MAX_DELAY_S = 120
 FLEX_GATE_S = 900
 
 
@@ -132,11 +135,6 @@ class HoldState:
     age_h: float
     capped: bool
     wait: bool
-
-
-def flex_at_capacity(e: Exception) -> bool:
-    # Only a 503 earns a Flex retry: refused in about 10 s and not billed.
-    return isinstance(e, errors.APIError) and e.code == HTTPStatus.SERVICE_UNAVAILABLE
 
 
 def offered_tools() -> dict:

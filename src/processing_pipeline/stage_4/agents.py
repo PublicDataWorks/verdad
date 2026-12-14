@@ -20,6 +20,7 @@ from processing_pipeline.model_config import (
     thinking_config,
 )
 from processing_pipeline.stage_4 import constants
+from processing_pipeline.stage_4.flex_model import FlexGemini
 from processing_pipeline.stage_4.models import ReviewAnalysisOutput
 from processing_pipeline.stage_4.tools import (
     deactivate_knowledge_entry,
@@ -32,8 +33,10 @@ from processing_pipeline.stage_4.tools import (
 RETRY_OPTIONS = types.HttpRetryOptions(attempts=6, initial_delay=10, max_delay=60)
 
 
-def _model(model: ModelName) -> Gemini:
-    return Gemini(model=str(model), retry_options=RETRY_OPTIONS)
+def _model(model: ModelName, flex_retries: int | None = None) -> Gemini:
+    if flex_retries is None:
+        return Gemini(model=str(model), retry_options=RETRY_OPTIONS)
+    return FlexGemini(model=str(model), retry_options=RETRY_OPTIONS, flex_retries=flex_retries)
 
 
 def reviewer_thinking(model: ModelName) -> types.ThinkingConfig | None:
@@ -60,7 +63,9 @@ def force_first_search(callback_context: CallbackContext, llm_request: LlmReques
     )
 
 
-def build_review_pipeline(prompt_versions: dict[str, dict], reviewer_model: ModelName):
+def build_review_pipeline(
+    prompt_versions: dict[str, dict], reviewer_model: ModelName, reviewer_flex_retries: int | None = None
+):
     """Build the Stage 4 multi-agent review pipeline.
 
     Args:
@@ -68,6 +73,7 @@ def build_review_pipeline(prompt_versions: dict[str, dict], reviewer_model: Mode
             'reviewer', 'kb_updater', each containing a prompt_version dict
             from the database (with 'system_instruction' field).
         reviewer_model: Model id for the analysis reviewer agent (STAGE4_REVIEWER_MODEL).
+        reviewer_flex_retries: Flex retries per reviewer call; None keeps the reviewer on the standard tier.
 
     Returns:
         tuple: (review_pipeline, searxng_toolset)
@@ -116,7 +122,7 @@ def build_review_pipeline(prompt_versions: dict[str, dict], reviewer_model: Mode
     analysis_reviewer = LlmAgent(
         name="analysis_reviewer",
         description="Synthesizes research findings to produce a revised disinformation analysis.",
-        model=_model(reviewer_model),
+        model=_model(reviewer_model, reviewer_flex_retries),
         instruction=prompt_versions["reviewer"]["system_instruction"],
         output_key="revised_analysis",
         output_schema=ReviewAnalysisOutput,

@@ -399,6 +399,8 @@ model id (spaces, a swallowed `# comment`) raises `ValueError` when the call run
 | `STAGE4_RESEARCHER_MODEL` | Stage 4 `kb_researcher` and `web_researcher` | `gemini-3.8-flash` | not stored |
 | `STAGE4_REVIEWER_MODEL` | Stage 4 `analysis_reviewer` | `gemini-3.8-flash` | `snippets.reviewed_by` |
 | `STAGE4_REVIEWER_THINKING` | Stage 4 `analysis_reviewer` thinking level (`minimal`/`low`/`medium`/`high`); 3.x defaults to `high`, whose thoughts count against the agent's 16k output cap and truncated review JSON | `medium` on Gemini 3.x, the model default on 2.5, nothing on Gemma | not stored |
+| `STAGE4_REVIEWER_SERVICE_TIER` | Stage 4 `analysis_reviewer` tier: `flex` is half price but slower (up to 15 min per call, timeout 16 min). A Flex 429/503/timeout redoes the call on standard (a 503 only once the `STAGE4_REVIEWER_FLEX_RETRIES` budget is spent). The researcher agents stay on standard | `standard` | `flex_turns`/`flex_drops`/`flex_tries` in `grounding_metadata.stage_4_token_usage` (`total` and `by_agent.analysis_reviewer`) |
+| `STAGE4_REVIEWER_FLEX_RETRIES` | Flex retries per reviewer call after a Flex 503 (at capacity), 0 to 10. The wait is 15 s, then doubles, up to 120 s. A Flex 429 or timeout is never retried on Flex | `0` | `flex_tries`; log line `Flex at capacity; retrying` |
 | `STAGE4_KB_WRITER_MODEL` | Stage 4 `kb_updater` (off: `KB_UPDATER_ENABLED = False`) | `gemini-3.8-flash` | `kb_entries.created_by_model` |
 
 ```bash
