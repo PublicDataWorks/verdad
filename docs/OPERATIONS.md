@@ -339,8 +339,8 @@ The trigger `snippets_station_hold` gives a held clip the status `Held` when Sta
 that status, so no deploy or restart is needed. A setting acts on clips inserted after it; clips already `New` run.
 
 ```sql
--- On, with the exact code (a wrong code changes 0 rows without an error):
-UPDATE station_priority SET stage3_keep_one_in = 8 WHERE radio_station_code = 'WWFE - 670 AM'
+-- 1 in 8 on, with the exact code (a wrong code changes 0 rows without an error). A full hold wins, so clear it:
+UPDATE station_priority SET stage3_hold = false, stage3_keep_one_in = 8 WHERE radio_station_code = 'WWFE - 670 AM'
 RETURNING radio_station_code, stage3_hold, stage3_keep_one_in;
 -- Off: stage3_keep_one_in = NULL, stage3_hold = false. Held clips stay Held.
 
