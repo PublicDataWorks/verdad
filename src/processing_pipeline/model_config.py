@@ -90,6 +90,8 @@ STAGE4_RESEARCHER = ModelSetting("STAGE4_RESEARCHER_MODEL", GeminiModel.GEMINI_3
 STAGE4_REVIEWER = ModelSetting("STAGE4_REVIEWER_MODEL", GeminiModel.GEMINI_3_8_FLASH)
 # kb_updater; every KB entry it writes is labelled with it (kb_entries.created_by_model)
 STAGE4_KB_WRITER = ModelSetting("STAGE4_KB_WRITER_MODEL", GeminiModel.GEMINI_3_8_FLASH)
+STAGE4_REVIEWER_SERVICE_TIER_ENV = "STAGE4_REVIEWER_SERVICE_TIER"
+STAGE4_REVIEWER_FLEX_RETRIES_ENV = "STAGE4_REVIEWER_FLEX_RETRIES"
 
 ALL_SETTINGS = (
     STAGE1_TRANSCRIPTION,
@@ -327,18 +329,21 @@ class Stage3FlexOptions:
 
 
 STAGE3_FLEX_DEFAULTS = Stage3FlexOptions()
-STAGE3_FLEX_MAX_RETRIES = 10
+FLEX_MAX_RETRIES = 10
+
+
+def _flex_retries(name: str) -> int:
+    retries = _env(name) or "0"
+    if not retries.isdecimal() or int(retries) > FLEX_MAX_RETRIES:
+        raise ValueError(f"{name}={retries!r}; expected a whole number from 0 to {FLEX_MAX_RETRIES}")
+    return int(retries)
 
 
 def stage3_flex_options() -> Stage3FlexOptions:
     """STAGE3_FLEX_RETRIES (Flex retries per analysis after a 503) and STAGE3_FLEX_PAUSE_S (breaker pause)."""
-    retries = _env(STAGE3_FLEX_RETRIES_ENV) or "0"
-    if not retries.isdecimal() or int(retries) > STAGE3_FLEX_MAX_RETRIES:
-        raise ValueError(
-            f"{STAGE3_FLEX_RETRIES_ENV}={retries!r}; expected a whole number from 0 to {STAGE3_FLEX_MAX_RETRIES}"
-        )
     return Stage3FlexOptions(
-        retries=int(retries), pause_s=_env_seconds(STAGE3_FLEX_PAUSE_S_ENV, STAGE3_FLEX_DEFAULTS.pause_s)
+        retries=_flex_retries(STAGE3_FLEX_RETRIES_ENV),
+        pause_s=_env_seconds(STAGE3_FLEX_PAUSE_S_ENV, STAGE3_FLEX_DEFAULTS.pause_s),
     )
 
 
@@ -391,6 +396,13 @@ def stage4_reviewer_model() -> ModelName:
 
 def stage4_kb_writer_model() -> ModelName:
     return resolve_model(STAGE4_KB_WRITER)
+
+
+def stage4_reviewer_flex_retries() -> int | None:
+    """STAGE4_REVIEWER_SERVICE_TIER=flex: ``analysis_reviewer`` asks the half-price Flex tier first. Returns
+    STAGE4_REVIEWER_FLEX_RETRIES (Flex retries per call after a 503), or None on the standard tier."""
+    retries = _flex_retries(STAGE4_REVIEWER_FLEX_RETRIES_ENV)
+    return retries if _service_tier(STAGE4_REVIEWER_SERVICE_TIER_ENV) else None
 
 
 # --------------------------------------------------------------------------------------------- thinking config

@@ -12,6 +12,8 @@ RETRY_DELAYS = (30, 120, 300)
 GEMINI_HTTP_OPTIONS = types.HttpOptions(timeout=600_000)
 # Flex targets 1-15 min per call; cutting one at 10 min would pay it again on standard.
 FLEX_HTTP_OPTIONS = types.HttpOptions(timeout=960_000)
+FLEX_RETRY_DELAY_S = 15
+FLEX_RETRY_MAX_DELAY_S = 120
 
 TRANSIENT_HTTP = {
     HTTPStatus.REQUEST_TIMEOUT,
@@ -34,6 +36,11 @@ def is_transient(e: Exception) -> bool:
         return True
     # Empty, truncated or unparseable model output; see Stage3Executor.
     return isinstance(e, ValueError)
+
+
+def flex_at_capacity(e: Exception) -> bool:
+    # Only a 503 earns a Flex retry: refused in about 10 s and not billed.
+    return isinstance(e, errors.APIError) and e.code == HTTPStatus.SERVICE_UNAVAILABLE
 
 
 async def with_retries(attempt: Callable[[], Awaitable]):

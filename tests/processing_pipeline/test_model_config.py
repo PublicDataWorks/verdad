@@ -373,6 +373,38 @@ class TestStage3FlexOptions:
             mc.stage3_flex_options()
 
 
+class TestStage4ReviewerFlex:
+    @pytest.fixture(autouse=True)
+    def unset(self, monkeypatch):
+        monkeypatch.delenv("STAGE4_REVIEWER_SERVICE_TIER", raising=False)
+        monkeypatch.delenv("STAGE4_REVIEWER_FLEX_RETRIES", raising=False)
+
+    @pytest.mark.parametrize("tier", [None, "standard"])
+    def test_none_off_the_flex_tier(self, monkeypatch, tier):
+        if tier:
+            monkeypatch.setenv("STAGE4_REVIEWER_SERVICE_TIER", tier)
+        monkeypatch.setenv("STAGE4_REVIEWER_FLEX_RETRIES", "5")
+        assert mc.stage4_reviewer_flex_retries() is None
+
+    @pytest.mark.parametrize("retries, expected", [(None, 0), ("5", 5), ("10", 10)])
+    def test_retries_on_the_flex_tier(self, monkeypatch, retries, expected):
+        monkeypatch.setenv("STAGE4_REVIEWER_SERVICE_TIER", "Flex")
+        if retries:
+            monkeypatch.setenv("STAGE4_REVIEWER_FLEX_RETRIES", retries)
+        assert mc.stage4_reviewer_flex_retries() == expected
+
+    def test_bad_tier_raises(self, monkeypatch):
+        monkeypatch.setenv("STAGE4_REVIEWER_SERVICE_TIER", "flexx")
+        with pytest.raises(ValueError, match="STAGE4_REVIEWER_SERVICE_TIER='flexx'; expected flex or standard"):
+            mc.stage4_reviewer_flex_retries()
+
+    @pytest.mark.parametrize("value", ["-1", "1.5", "many", "11"])
+    def test_bad_retries_raise_on_any_tier(self, monkeypatch, value):
+        monkeypatch.setenv("STAGE4_REVIEWER_FLEX_RETRIES", value)
+        with pytest.raises(ValueError, match=f"STAGE4_REVIEWER_FLEX_RETRIES='{value}'; expected a whole number"):
+            mc.stage4_reviewer_flex_retries()
+
+
 class TestStage3FlexHold:
     @pytest.fixture(autouse=True)
     def flex_tier(self, monkeypatch):

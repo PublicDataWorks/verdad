@@ -15,6 +15,7 @@ from processing_pipeline.model_config import ModelName
 from processing_pipeline.processing_utils import usage_metadata_to_dict
 from processing_pipeline.stage_4.agents import build_review_pipeline
 from processing_pipeline.stage_4.constants import OBSERVED_URLS_STATE_KEY
+from processing_pipeline.stage_4.flex_model import FLEX_USAGE_KEY
 from processing_pipeline.stage_4.tool_record import ToolRecordPlugin
 from processing_pipeline.temporal_context import build_temporal_context, parse_recorded_at
 
@@ -49,9 +50,11 @@ class TokenUsagePlugin(BasePlugin):
     ) -> Optional[LlmResponse]:
         # Counted here, not on the run's events: ADK yields no event for a response without content.
         if llm_response.usage_metadata:
+            counts = usage_metadata_to_dict(llm_response.usage_metadata)
+            counts |= (llm_response.custom_metadata or {}).get(FLEX_USAGE_KEY, {})
             by_agent = self.usage.setdefault("by_agent", {})
             for sums in (self.usage.setdefault("total", {}), by_agent.setdefault(callback_context.agent_name, {})):
-                for field, count in usage_metadata_to_dict(llm_response.usage_metadata).items():
+                for field, count in counts.items():
                     sums[field] = sums.get(field, 0) + count
         return None
 
@@ -70,6 +73,7 @@ class Stage4Executor:
         current_time: str,
         prompt_versions: dict[str, dict],
         reviewer_model: ModelName,
+        reviewer_flex_retries: int | None = None,
     ):
         """Run the agentic review pipeline.
 
@@ -83,6 +87,7 @@ class Stage4Executor:
             recorded_at: ISO 8601 recording timestamp.
             current_time: ISO 8601 current UTC time.
             reviewer_model: Model id for the analysis reviewer (STAGE4_REVIEWER_MODEL).
+            reviewer_flex_retries: Flex retries per reviewer call; None keeps the reviewer on the standard tier.
 
         Returns:
             tuple: (result_dict, grounding_metadata_str)
@@ -103,7 +108,9 @@ class Stage4Executor:
         }
 
         # Build the agent pipeline
-        review_pipeline, searxng_toolset = build_review_pipeline(prompt_versions, reviewer_model)
+        review_pipeline, searxng_toolset = build_review_pipeline(
+            prompt_versions, reviewer_model, reviewer_flex_retries
+        )
         session_service = InMemorySessionService()
         app_name = "stage4_review"
         user_id = "pipeline"
