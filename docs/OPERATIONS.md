@@ -327,6 +327,42 @@ The five dead `lite` stations (WOLS, WNZK, WGSP, WYMY, KMRO) were disabled on 20
 stations with no audio for months (KENO, KNNR, WURN, KFUE, WDJA) on 2026-10-09 (VER-425). Both take effect only
 after a deploy.
 
+## Holding a station out of Stage 3
+
+A station keeps recording and its clips are still flagged and cut, but some or all of them skip the Stage 3
+fact-check (VER-540). Two columns on `station_priority` set it, both off by default:
+
+- `stage3_keep_one_in = N` (2 to 16): Stage 3 runs 1 new clip in N; the rest are held.
+- `stage3_hold = true`: every new clip is held.
+
+The trigger `snippets_station_hold` gives a held clip the status `Held` when Stage 2 inserts it. No stage claims
+that status, so no deploy or restart is needed. A setting acts on clips inserted after it; clips already `New` run.
+
+```sql
+-- On, with the exact code (a wrong code changes 0 rows without an error):
+UPDATE station_priority SET stage3_keep_one_in = 8 WHERE radio_station_code = 'WWFE - 670 AM'
+RETURNING radio_station_code, stage3_hold, stage3_keep_one_in;
+-- Off: stage3_keep_one_in = NULL, stage3_hold = false. Held clips stay Held.
+
+-- Held clips per station:
+SELECT radio_station_code, count(*) FROM snippets WHERE status = 'Held' GROUP BY 1 ORDER BY 2 DESC;
+
+-- Release, in batches by recorded_at. Each released clip costs one Stage 3 run:
+UPDATE snippets SET status = 'New'
+WHERE status = 'Held' AND radio_station_code = 'WWFE - 670 AM' AND recorded_at >= '...' AND recorded_at < '...';
+```
+
+- The kept clips are those whose id byte 14 modulo N is 0. The Flex hold reads byte 15, so the two do not interact.
+- `Held` is not the Flex hold (`STAGE3_FLEX_HOLD`): a clip that waits for Flex is a `New` row.
+- A held clip gets no repeat copy: the repeat check runs inside Stage 3.
+- A released clip is scored as it enters `New`, so old clips of a tier A station run ahead of the backlog.
+- Only a station with a `station_priority` row can be held. A source without a row always runs.
+- Do not pass a held id to `reprocess_snippets.py --stage 4`: it sends an unanalysed clip to review.
+- Rollback: settings off, release or leave the held clips, then
+  `DROP TRIGGER snippets_station_hold ON snippets; DROP FUNCTION snippets_station_hold();` and
+  `ALTER TABLE station_priority DROP COLUMN stage3_hold, DROP COLUMN stage3_keep_one_in;`. The enum value `Held`
+  stays; Postgres cannot drop it.
+
 ## Switching models
 
 Every Gemini call resolves its model at call time in `src/processing_pipeline/model_config.py`, from an env var on
@@ -808,4 +844,5 @@ meantime, `migration repair --linked --status applied` its 14-digit version too.
   so every `print()` in `src/` appears in the flow run logs. The UI asks for the `PREFECT_API_AUTH_STRING` credential.
 - Sentry: `sentry_sdk.init(dsn=SENTRY_DSN)` in the three entrypoints. Project/org: **unknown**.
 - Data-level health: row `status` columns (`New`, `Processing`, `Processed`, `Error`, `Ready for review`, `Reviewing`)
-  on `audio_files`, `stage_1_llm_responses`, `snippets`; `error_message` holds the exception text.
+  on `audio_files`, `stage_1_llm_responses`, `snippets`; `error_message` holds the exception text. `snippets` also
+  has `Held` (see "Holding a station out of Stage 3").
