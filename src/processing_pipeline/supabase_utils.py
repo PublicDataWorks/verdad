@@ -204,6 +204,7 @@ class SupabaseClient:
 
     def insert_stage_1_llm_response(
         self,
+        id,
         audio_file_id,
         initial_transcription,
         initial_detection_result,
@@ -214,10 +215,12 @@ class SupabaseClient:
         detection_prompt_version_id=None,
         transcription_prompt_version_id=None,
     ):
+        # ignore_duplicates: a retry of an insert that already landed writes nothing (VER-505)
         response = (
             self.client.table("stage_1_llm_responses")
-            .insert(
+            .upsert(
                 {
+                    "id": id,
                     "audio_file": audio_file_id,
                     "initial_transcription": initial_transcription,
                     "initial_detection_result": initial_detection_result,
@@ -227,11 +230,13 @@ class SupabaseClient:
                     "status": status,
                     "detection_prompt_version_id": detection_prompt_version_id,
                     "transcription_prompt_version_id": transcription_prompt_version_id,
-                }
+                },
+                on_conflict="id",
+                ignore_duplicates=True,
             )
             .execute()
         )
-        return response.data[0]
+        return response.data[0] if response.data else None
 
     def insert_snippet(
         self,
@@ -251,7 +256,7 @@ class SupabaseClient:
 
         response = (
             self.client.table("snippets")
-            .insert(
+            .upsert(
                 {
                     "id": uuid,
                     "audio_file": audio_file_id,
@@ -262,7 +267,9 @@ class SupabaseClient:
                     "duration": duration,
                     "start_time": start_time,
                     "end_time": end_time,
-                }
+                },
+                on_conflict="id",
+                ignore_duplicates=True,
             )
             .execute()
         )
