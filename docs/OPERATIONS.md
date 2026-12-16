@@ -512,11 +512,11 @@ with "needs requirements-gpu.txt", before it claims a recording.
 **Skipping recordings with a short transcript** (`STAGE1_SKIP_SHORT_TRANSCRIPTS`, VER-495; off by default). About a
 third of recordings are music with almost no speech. With the flag on, a recording skips KB retrieval and detection
 (no Gemini call, no OpenAI embedding call) when its file is under 100,000 bytes, or when its plain transcript, scaled
-to a full recording, is under 6,000 characters: `round(chars * 14,400,757 / file_size) < 6,000` (14,400,757 bytes =
+to a full recording, is under 5,000 characters: `round(chars * 14,400,757 / file_size) < 5,000` (14,400,757 bytes =
 30 min at 64 kbps; constants in `stage_1/constants.py`, rule in `is_short_transcript`). The scaling keeps a short
-recording with dense speech in detection; a row with no `file_size` is always detected. On 30 days of open-model
-transcripts (4 Nov to 4 Dec 2026, 73,844 recordings) the rule covered 33.4% of recordings, which had produced 14 of
-the 2,669 snippets with a confidence of 85 or more. The cut was measured on open-model transcripts only, so the flag
+recording with dense speech in detection; a row with no `file_size` is always detected. On 7 days of open-model
+transcripts (9 to 15 Dec 2026, 16,788 recordings) the rule covered 26.5% of recordings, which had produced 1 of
+the 758 snippets at confidence 85 or more, none at 90+. The cut was measured on open-model transcripts only, so the flag
 with any other `STAGE1_TRANSCRIPTION_METHOD` fails the run at start with a `ValueError`. Set it in the GPU worker's
 environment only, never as a `processing-worker` Fly secret: the Fly Stage 1 process groups share those secrets, run
 another method, and would fail every run. Transcription is unchanged. A skipped recording ends `Processed`, and its
