@@ -1,4 +1,4 @@
-# supabase_migrations.schema_migrations in production, fetched 2026-11-17; regenerate with `make migrations-manifest`.
+# supabase_migrations.schema_migrations in production, fetched 2026-12-17; regenerate with `make migrations-manifest`.
 # version<TAB>name
 20241029135243	remote_schema
 20241029135348	remote_schema
@@ -72,3 +72,7 @@
 20261113100000	snippet_flow_run_claims
 20261117100000	stage1_stall_alert
 20261117120000	stage1_stall_alert_prefix
+20261208100000	stage3_flex_hold_claim
+20261209100000	sweep_stuck_stage1_responses
+20261214100000	snippet_status_held
+20261214100100	stage3_station_hold
