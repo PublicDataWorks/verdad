@@ -1,0 +1,11 @@
+{
+  "stage_3": {
+    "version": "2.1.0",
+    "description": "b2a4 plus wording that asks for all planned searches, then all page reads, in one turn each; bar candidate (VER-537)",
+    "files": {
+      "system_instruction": "b2a4batch/stage_3/system_instruction.md",
+      "user_prompt": "b2a4batch/stage_3/analysis_prompt.md",
+      "output_schema": "b2a4batch/stage_3/output_schema.json"
+    }
+  }
+}
