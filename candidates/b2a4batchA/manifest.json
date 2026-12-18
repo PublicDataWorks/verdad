@@ -1,0 +1,11 @@
+{
+  "stage_3": {
+    "version": "2.1.1",
+    "description": "b2a4batch with its system-instruction sentence moved verbatim into analysis_prompt.md (head of the verification steps); system instruction = the live one; probe candidate (VER-537 variant A)",
+    "files": {
+      "system_instruction": "b2a4batchA/stage_3/system_instruction.md",
+      "user_prompt": "b2a4batchA/stage_3/analysis_prompt.md",
+      "output_schema": "b2a4batchA/stage_3/output_schema.json"
+    }
+  }
+}
