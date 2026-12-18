@@ -5,6 +5,7 @@ from unittest import mock
 from unittest.mock import AsyncMock, Mock, call, patch
 
 import pytest
+from google.adk.models.llm_response import LlmResponse
 from google.genai import errors, types
 
 from processing_pipeline.constants import GeminiModel
@@ -19,6 +20,8 @@ from processing_pipeline.stage_4 import (
     submit_snippet_review_result,
 )
 from processing_pipeline.stage_4.constants import Stage4SubStage
+from processing_pipeline.stage_4.executor import TokenUsagePlugin
+from processing_pipeline.stage_4.flex_model import FLEX_USAGE_KEY, FlexGemini
 
 PROMPT_VERSIONS = {
     sub_stage.value: {"id": f"pv-{sub_stage.value}", "system_instruction": f"{sub_stage.value} instructions"}
@@ -207,6 +210,7 @@ class TestStage4:
             current_time=mock.ANY,
             prompt_versions=PROMPT_VERSIONS,
             reviewer_model=GeminiModel.GEMINI_3_8_FLASH,
+            reviewer_flex_retries=None,
         )
         assert mock_run.await_args.kwargs["analysis_json"]["translation"] == "Test translation"
         mock_supabase_client.submit_snippet_review.assert_called_once()
@@ -234,6 +238,34 @@ class TestStage4:
 
         assert mock_run.await_args.kwargs["reviewer_model"] is GeminiModel.GEMINI_3_8_FLASH
         assert mock_supabase_client.submit_snippet_review.call_args.kwargs["reviewed_by"] == "gemini-3.8-flash"
+
+    def test_process_snippet_reviewer_flex_from_env(
+        self, mock_supabase_client, sample_snippet, review_result, monkeypatch
+    ):
+        monkeypatch.setenv("STAGE4_REVIEWER_SERVICE_TIER", "flex")
+        monkeypatch.setenv("STAGE4_REVIEWER_FLEX_RETRIES", "5")
+        with patch(
+            "processing_pipeline.stage_4.tasks.Stage4Executor.run_async",
+            new=AsyncMock(return_value=(review_result, json.dumps({"kb_research": "kb findings"}))),
+        ) as mock_run, patch("processing_pipeline.stage_4.tasks.postprocess_snippet"):
+            self._process(mock_supabase_client, sample_snippet)
+
+        assert mock_run.await_args.kwargs["reviewer_flex_retries"] == 5
+
+    def test_process_snippet_reviewer_tier_typo_fails_before_any_model_call(
+        self, mock_supabase_client, sample_snippet, monkeypatch
+    ):
+        monkeypatch.setenv("STAGE4_REVIEWER_SERVICE_TIER", "flexx")
+        with patch("processing_pipeline.stage_4.tasks.Stage4Executor.run_async", new=AsyncMock()) as mock_run, patch(
+            "processing_pipeline.gemini_retry.asyncio.sleep", new=AsyncMock()
+        ) as mock_sleep:
+            self._process(mock_supabase_client, sample_snippet)
+
+        mock_run.assert_not_awaited()
+        mock_sleep.assert_not_awaited()
+        _, status, error_message = mock_supabase_client.set_snippet_status.call_args.args
+        assert status == "Error"
+        assert "STAGE4_REVIEWER_SERVICE_TIER='flexx'" in error_message
 
     def test_process_snippet_reuses_previous_analysis(self, mock_supabase_client, sample_snippet, review_result):
         """A re-review is always based on the original stage-3 analysis, not the last review"""
@@ -543,6 +575,16 @@ class TestStage4:
         mock_supabase_client.submit_snippet_review.assert_not_called()
         mock_supabase_client.set_snippet_status.assert_called_once_with("test-id", "Error", "[Stage 4] Test error")
 
+    def test_process_snippet_survives_a_failed_error_write(self, mock_supabase_client, sample_snippet, capsys):
+        mock_supabase_client.set_snippet_status.side_effect = RuntimeError("db down")
+        with patch(
+            "processing_pipeline.stage_4.tasks.Stage4Executor.run_async",
+            new=AsyncMock(side_effect=RuntimeError("Test error")),
+        ):
+            self._process(mock_supabase_client, sample_snippet)
+
+        assert "Could not mark snippet test-id as Error: RuntimeError: db down" in capsys.readouterr().out
+
     def test_process_snippet_retries_transient_errors(self, mock_supabase_client, sample_snippet, review_result):
         overloaded = errors.ServerError(503, {"error": {"message": "overloaded", "status": "UNAVAILABLE"}})
         with patch(
@@ -603,6 +645,103 @@ class TestStage4:
         }
         record = {"searches": [], "fetches": [], "observed_urls": []}
         assert json.loads(Stage4Executor._build_grounding_metadata("", "", "", record)) == {"stage_4_tool_record": record}
+        usage = {"total": {"prompt_token_count": 7}, "by_agent": {"reviewer": {"prompt_token_count": 7}}}
+        assert json.loads(Stage4Executor._build_grounding_metadata("", "", "", None, usage)) == {
+            "stage_4_token_usage": usage
+        }
+        assert Stage4Executor._build_grounding_metadata("", "", "", None, {}) is None
+
+    def test_token_usage_plugin_sums_tokens_per_agent_and_in_total(self):
+        plugin = TokenUsagePlugin()
+
+        def respond(agent_name, custom_metadata=None, **counts):
+            usage_metadata = types.GenerateContentResponseUsageMetadata(**counts) if counts else None
+            result = asyncio.run(
+                plugin.after_model_callback(
+                    callback_context=Mock(agent_name=agent_name),
+                    llm_response=LlmResponse(usage_metadata=usage_metadata, custom_metadata=custom_metadata),
+                )
+            )
+            assert result is None  # the response goes on unchanged
+
+        respond("web_researcher", prompt_token_count=100, candidates_token_count=10)
+        respond("web_researcher", prompt_token_count=50, thoughts_token_count=5)
+        respond(
+            "analysis_reviewer",
+            {FLEX_USAGE_KEY: {"flex_turns": 1, "flex_drops": 0, "flex_tries": 3}},
+            prompt_token_count=7,
+        )
+        respond("analysis_reviewer")
+
+        assert plugin.usage["total"]["prompt_token_count"] == 157
+        assert plugin.usage["by_agent"]["web_researcher"]["prompt_token_count"] == 150
+        assert plugin.usage["by_agent"]["web_researcher"]["candidates_token_count"] == 10
+        assert plugin.usage["by_agent"]["web_researcher"]["thoughts_token_count"] == 5
+        assert plugin.usage["by_agent"]["analysis_reviewer"]["prompt_token_count"] == 7
+        flex_counts = {"flex_turns": 1, "flex_drops": 0, "flex_tries": 3}
+        assert plugin.usage["by_agent"]["analysis_reviewer"].items() >= flex_counts.items()
+        assert plugin.usage["total"].items() >= flex_counts.items()
+        assert "flex_turns" not in plugin.usage["by_agent"]["web_researcher"]
+
+    def _run_review(self, final_state, **run_kwargs):
+        """Stage4Executor.run_async on a fake ADK runner whose one model response reports 900 prompt tokens."""
+        with (
+            patch(
+                "processing_pipeline.stage_4.executor.build_review_pipeline",
+                return_value=(Mock(), Mock(close=AsyncMock())),
+            ) as self.build_review_pipeline,
+            patch(
+                "processing_pipeline.stage_4.executor.InMemorySessionService",
+                return_value=Mock(create_session=AsyncMock(), get_session=AsyncMock(return_value=Mock(state=final_state))),
+            ),
+            patch("processing_pipeline.stage_4.executor.App") as app,
+            patch("processing_pipeline.stage_4.executor.Runner") as runner,
+        ):
+
+            async def events(**_):
+                plugin = next(p for p in app.call_args.kwargs["plugins"] if isinstance(p, TokenUsagePlugin))
+                await plugin.after_model_callback(
+                    callback_context=Mock(agent_name="analysis_reviewer"),
+                    llm_response=LlmResponse(
+                        usage_metadata=types.GenerateContentResponseUsageMetadata(prompt_token_count=900)
+                    ),
+                )
+                yield Mock(author="analysis_reviewer", content=None)
+
+            runner.return_value.run_async = events
+            return asyncio.run(
+                Stage4Executor.run_async(
+                    snippet_id="s1",
+                    transcription="t",
+                    disinformation_snippet="d",
+                    metadata={"k": "v"},
+                    analysis_json={"a": 1},
+                    recorded_at="2026-12-01T00:00:00+00:00",
+                    current_time="2026-12-02T00:00:00+00:00",
+                    prompt_versions=PROMPT_VERSIONS,
+                    reviewer_model=GeminiModel.GEMINI_2_5_PRO,
+                    **run_kwargs,
+                )
+            )
+
+    @pytest.mark.parametrize("run_kwargs, expected", [({}, None), ({"reviewer_flex_retries": 5}, 5)])
+    def test_stage_4_executor_builds_the_pipeline_with_the_reviewer_flex_retries(self, run_kwargs, expected):
+        self._run_review({"revised_analysis": {"title": "t"}}, **run_kwargs)
+
+        self.build_review_pipeline.assert_called_once_with(PROMPT_VERSIONS, GeminiModel.GEMINI_2_5_PRO, expected)
+
+    def test_stage_4_executor_stores_the_token_sums_of_the_run(self):
+        _, grounding_metadata = self._run_review({"revised_analysis": {"title": "t"}})
+
+        token_usage = json.loads(grounding_metadata)["stage_4_token_usage"]
+        assert token_usage["total"]["prompt_token_count"] == 900
+        assert token_usage["by_agent"]["analysis_reviewer"]["prompt_token_count"] == 900
+
+    def test_stage_4_executor_prints_the_tokens_of_a_failed_attempt(self, capsys):
+        with pytest.raises(ValueError, match="No revised analysis"):
+            self._run_review({})
+
+        assert 'Stage 4 attempt failed; tokens used: {"by_agent": {"analysis_reviewer"' in capsys.readouterr().out
 
     # --- analysis_review flow --------------------------------------------------------
 
@@ -689,6 +828,27 @@ class TestBuildReviewPipeline:
             "analysis_reviewer": "gemini-2.5-pro",
             "kb_updater": "gemini-3.8-flash",
         }
+
+    @pytest.mark.parametrize("flex_retries", [0, 5])
+    def test_reviewer_alone_asks_flex_when_given_flex_retries(self, kb_updater_enabled, flex_retries):
+        from processing_pipeline.stage_4.agents import RETRY_OPTIONS, build_review_pipeline
+
+        pipeline, _ = build_review_pipeline(
+            PROMPT_VERSIONS, GeminiModel.GEMINI_3_8_FLASH, reviewer_flex_retries=flex_retries
+        )
+        research, reviewer, kb_updater = pipeline.sub_agents
+
+        assert isinstance(reviewer.model, FlexGemini)
+        assert (reviewer.model.model, reviewer.model.flex_retries) == ("gemini-3.8-flash", flex_retries)
+        assert reviewer.model.retry_options is RETRY_OPTIONS
+        assert not any(isinstance(a.model, FlexGemini) for a in [*research.sub_agents, kb_updater])
+
+    def test_reviewer_stays_on_standard_without_flex_retries(self):
+        from processing_pipeline.stage_4.agents import build_review_pipeline
+
+        pipeline, _ = build_review_pipeline(PROMPT_VERSIONS, GeminiModel.GEMINI_3_8_FLASH)
+
+        assert not isinstance(pipeline.sub_agents[1].model, FlexGemini)
 
     def test_agent_models_come_from_env(self, kb_updater_enabled, monkeypatch):
         from processing_pipeline.stage_4.agents import build_review_pipeline

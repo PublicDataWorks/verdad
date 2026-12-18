@@ -227,6 +227,25 @@ class TestStage1FlowOptions:
         monkeypatch.setenv("STAGE1_ANCHOR_TIMESTAMPS", value)
         assert mc.stage1_anchor_timestamps() is expected
 
+    def test_skip_short_transcripts_is_off_by_default(self):
+        assert mc.stage1_flow_options().skip_short_transcripts is False
+
+    def test_skip_short_transcripts_with_open_models(self, monkeypatch):
+        monkeypatch.setenv("STAGE1_TRANSCRIPTION_METHOD", "open_model")
+        monkeypatch.setenv("STAGE1_TRANSCRIBE_FIRST", "true")
+        monkeypatch.setenv("STAGE1_SKIP_SHORT_TRANSCRIPTS", "true")
+        assert mc.stage1_flow_options().skip_short_transcripts is True
+
+    @pytest.mark.parametrize("method, transcribe_first", [("transcribe", "true"), ("segments", "false")])
+    def test_skip_short_transcripts_needs_open_models(self, monkeypatch, method, transcribe_first):
+        monkeypatch.setenv("STAGE1_TRANSCRIPTION_METHOD", method)
+        monkeypatch.setenv("STAGE1_TRANSCRIBE_FIRST", transcribe_first)
+        monkeypatch.setenv("STAGE1_SKIP_SHORT_TRANSCRIPTS", "true")
+        with pytest.raises(
+            ValueError, match="STAGE1_SKIP_SHORT_TRANSCRIPTS=true needs STAGE1_TRANSCRIPTION_METHOD=open_model"
+        ):
+            mc.stage1_flow_options()
+
     def test_stage3_repeat_dedup_is_off_by_default(self, monkeypatch):
         monkeypatch.delenv("STAGE3_REPEAT_DEDUP", raising=False)
         assert mc.stage3_repeat_dedup() is False
@@ -243,6 +262,14 @@ class TestStage1FlowOptions:
         monkeypatch.setenv("STAGE3_PREFETCH_SOURCES", "true")
         assert mc.stage3_prefetch_sources() is True
 
+    def test_stage3_prompt_cache_is_off_by_default(self, monkeypatch):
+        monkeypatch.delenv("STAGE3_PROMPT_CACHE", raising=False)
+        assert mc.stage3_prompt_cache() is False
+
+    def test_stage3_prompt_cache_on(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_PROMPT_CACHE", "true")
+        assert mc.stage3_prompt_cache() is True
+
     def test_stage1_detection_cache_is_off_by_default(self, monkeypatch):
         monkeypatch.delenv("STAGE1_DETECTION_CACHE", raising=False)
         assert mc.stage1_detection_cache() is False
@@ -250,6 +277,21 @@ class TestStage1FlowOptions:
     def test_stage1_detection_cache_on(self, monkeypatch):
         monkeypatch.setenv("STAGE1_DETECTION_CACHE", "true")
         assert mc.stage1_detection_cache() is True
+
+
+class TestStage1ServiceTier:
+    def test_standard_by_default(self):
+        assert mc.stage1_service_tier() is None
+        assert mc.stage1_flow_options().service_tier is None
+
+    def test_flex(self, monkeypatch):
+        monkeypatch.setenv("STAGE1_SERVICE_TIER", "flex")
+        assert mc.stage1_flow_options().service_tier is ServiceTier.FLEX
+
+    def test_a_typo_fails_when_the_flow_reads_its_options(self, monkeypatch):
+        monkeypatch.setenv("STAGE1_SERVICE_TIER", "flexx")
+        with pytest.raises(ValueError, match="STAGE1_SERVICE_TIER='flexx'; expected flex or standard"):
+            mc.stage1_flow_options()
 
 
 class TestStage3ServiceTier:
@@ -306,6 +348,103 @@ class TestStage3ServiceTier:
     def test_explicit_two_passes(self, monkeypatch):
         monkeypatch.setenv("STAGE1_DETECTION_PASSES", "two")
         assert mc.stage1_flow_options().detection_passes is mc.DetectionPasses.TWO
+
+
+class TestStage3FlexOptions:
+    def test_unset_is_no_retry_and_a_30_minute_pause(self, monkeypatch):
+        monkeypatch.delenv("STAGE3_FLEX_RETRIES", raising=False)
+        monkeypatch.delenv("STAGE3_FLEX_PAUSE_S", raising=False)
+        assert mc.stage3_flex_options() == mc.Stage3FlexOptions(retries=0, pause_s=1800.0)
+
+    def test_values_from_the_env(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_FLEX_RETRIES", "3")
+        monkeypatch.setenv("STAGE3_FLEX_PAUSE_S", "300")
+        assert mc.stage3_flex_options() == mc.Stage3FlexOptions(retries=3, pause_s=300.0)
+
+    @pytest.mark.parametrize("value", ["-1", "1.5", "many", "²", "11"])
+    def test_bad_retries_raise(self, monkeypatch, value):
+        monkeypatch.setenv("STAGE3_FLEX_RETRIES", value)
+        with pytest.raises(ValueError, match=f"STAGE3_FLEX_RETRIES='{value}'"):
+            mc.stage3_flex_options()
+
+    def test_bad_pause_raises(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_FLEX_PAUSE_S", "soon")
+        with pytest.raises(ValueError, match="STAGE3_FLEX_PAUSE_S='soon'"):
+            mc.stage3_flex_options()
+
+
+class TestStage4ReviewerFlex:
+    @pytest.fixture(autouse=True)
+    def unset(self, monkeypatch):
+        monkeypatch.delenv("STAGE4_REVIEWER_SERVICE_TIER", raising=False)
+        monkeypatch.delenv("STAGE4_REVIEWER_FLEX_RETRIES", raising=False)
+
+    @pytest.mark.parametrize("tier", [None, "standard"])
+    def test_none_off_the_flex_tier(self, monkeypatch, tier):
+        if tier:
+            monkeypatch.setenv("STAGE4_REVIEWER_SERVICE_TIER", tier)
+        monkeypatch.setenv("STAGE4_REVIEWER_FLEX_RETRIES", "5")
+        assert mc.stage4_reviewer_flex_retries() is None
+
+    @pytest.mark.parametrize("retries, expected", [(None, 0), ("5", 5), ("10", 10)])
+    def test_retries_on_the_flex_tier(self, monkeypatch, retries, expected):
+        monkeypatch.setenv("STAGE4_REVIEWER_SERVICE_TIER", "Flex")
+        if retries:
+            monkeypatch.setenv("STAGE4_REVIEWER_FLEX_RETRIES", retries)
+        assert mc.stage4_reviewer_flex_retries() == expected
+
+    def test_bad_tier_raises(self, monkeypatch):
+        monkeypatch.setenv("STAGE4_REVIEWER_SERVICE_TIER", "flexx")
+        with pytest.raises(ValueError, match="STAGE4_REVIEWER_SERVICE_TIER='flexx'; expected flex or standard"):
+            mc.stage4_reviewer_flex_retries()
+
+    @pytest.mark.parametrize("value", ["-1", "1.5", "many", "11"])
+    def test_bad_retries_raise_on_any_tier(self, monkeypatch, value):
+        monkeypatch.setenv("STAGE4_REVIEWER_FLEX_RETRIES", value)
+        with pytest.raises(ValueError, match=f"STAGE4_REVIEWER_FLEX_RETRIES='{value}'; expected a whole number"):
+            mc.stage4_reviewer_flex_retries()
+
+
+class TestStage3FlexHold:
+    @pytest.fixture(autouse=True)
+    def flex_tier(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_SERVICE_TIER", "flex")
+        monkeypatch.delenv("STAGE3_FLEX_HOLD", raising=False)
+        monkeypatch.delenv("STAGE3_FLEX_HOLD_MAX_H", raising=False)
+
+    @pytest.mark.parametrize("value", [None, "", "off", "OFF"])
+    def test_off_by_default(self, monkeypatch, value):
+        if value is not None:
+            monkeypatch.setenv("STAGE3_FLEX_HOLD", value)
+        assert mc.stage3_flex_hold() is None
+
+    @pytest.mark.parametrize("value, mode", [("half", "half"), ("ALL", "all")])
+    def test_mode_with_the_default_cap(self, monkeypatch, value, mode):
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", value)
+        assert mc.stage3_flex_hold() == mc.Stage3FlexHold(mode=mode, max_h=16)
+
+    def test_cap(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", "half")
+        monkeypatch.setenv("STAGE3_FLEX_HOLD_MAX_H", "19")
+        assert mc.stage3_flex_hold() == mc.Stage3FlexHold(mode="half", max_h=19)
+
+    @pytest.mark.parametrize("tier", [None, "standard"])
+    def test_no_hold_off_the_flex_tier(self, monkeypatch, tier):
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", "half")
+        monkeypatch.delenv("STAGE3_SERVICE_TIER") if tier is None else monkeypatch.setenv("STAGE3_SERVICE_TIER", tier)
+        assert mc.stage3_flex_hold() is None
+
+    def test_bad_mode_raises(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", "true")
+        with pytest.raises(ValueError, match="STAGE3_FLEX_HOLD='true'"):
+            mc.stage3_flex_hold()
+
+    @pytest.mark.parametrize("value", ["0", "20", "16.5", "-1", "soon"])
+    def test_bad_cap_raises(self, monkeypatch, value):
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", "half")
+        monkeypatch.setenv("STAGE3_FLEX_HOLD_MAX_H", value)
+        with pytest.raises(ValueError, match=f"STAGE3_FLEX_HOLD_MAX_H='{value}'"):
+            mc.stage3_flex_hold()
 
 
 class TestStage1FileWorkers:

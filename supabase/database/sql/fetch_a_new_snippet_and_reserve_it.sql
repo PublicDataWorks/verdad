@@ -1,5 +1,11 @@
--- Needs snippets.claimed_by_flow_run: apply migration 20261113100000_snippet_flow_run_claims.sql first.
-CREATE OR REPLACE FUNCTION public.fetch_a_new_snippet_and_reserve_it(p_flow_run_id uuid DEFAULT NULL)
+-- Apply through migration 20261208100000_stage3_flex_hold_claim.sql: it drops the (uuid) signature first.
+-- Run alone, this file leaves two signatures and every claim fails.
+CREATE OR REPLACE FUNCTION public.fetch_a_new_snippet_and_reserve_it(
+    p_flow_run_id uuid DEFAULT NULL,
+    p_hold_mode text DEFAULT NULL,
+    p_hold_max_h integer DEFAULT 16,
+    p_gate_closed boolean DEFAULT false
+)
  RETURNS jsonb
  LANGUAGE plpgsql
  SECURITY INVOKER
@@ -7,39 +13,89 @@ AS $function$
 DECLARE
     snippet_record jsonb;
 BEGIN
-    UPDATE public.snippets
-    SET status = 'Processing', claimed_by_flow_run = p_flow_run_id
-    WHERE id = (
-        SELECT id
-        FROM public.snippets
-        WHERE status = 'New'
-        ORDER BY priority DESC, recorded_at DESC
-        LIMIT 1
-        FOR UPDATE SKIP LOCKED
-    )
-    RETURNING (
-        row_to_json(public.snippets.*)::jsonb - 'audio_file'::text - 'stage_1_llm_response'::text
-    ) || jsonb_build_object(
-        'audio_file', (
-            SELECT jsonb_build_object(
-                'radio_station_name', af.radio_station_name,
-                'radio_station_code', af.radio_station_code,
-                'location_state', af.location_state,
-                'location_city', af.location_city,
-                'recorded_at', af.recorded_at,
-                'recording_day_of_week', af.recording_day_of_week
-            )
-            FROM public.audio_files af
-            WHERE af.id = public.snippets.audio_file
-        ),
-        'stage_1_llm_response', (
-            SELECT jsonb_build_object(
-                'detection_result', s1lr.detection_result
-            )
-            FROM public.stage_1_llm_responses s1lr
-            WHERE s1lr.id = public.snippets.stage_1_llm_response
+    IF p_hold_mode IS NULL THEN
+        UPDATE public.snippets
+        SET status = 'Processing', claimed_by_flow_run = p_flow_run_id
+        WHERE id = (
+            SELECT id
+            FROM public.snippets
+            WHERE status = 'New'
+            ORDER BY priority DESC, recorded_at DESC
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
         )
-    ) INTO snippet_record;
+        RETURNING (
+            row_to_json(public.snippets.*)::jsonb - 'audio_file'::text - 'stage_1_llm_response'::text
+        ) || jsonb_build_object(
+            'audio_file', (
+                SELECT jsonb_build_object(
+                    'radio_station_name', af.radio_station_name,
+                    'radio_station_code', af.radio_station_code,
+                    'location_state', af.location_state,
+                    'location_city', af.location_city,
+                    'recorded_at', af.recorded_at,
+                    'recording_day_of_week', af.recording_day_of_week
+                )
+                FROM public.audio_files af
+                WHERE af.id = public.snippets.audio_file
+            ),
+            'stage_1_llm_response', (
+                SELECT jsonb_build_object(
+                    'detection_result', s1lr.detection_result
+                )
+                FROM public.stage_1_llm_responses s1lr
+                WHERE s1lr.id = public.snippets.stage_1_llm_response
+            )
+        ) INTO snippet_record;
+    ELSE
+        -- Hold arm (all, or half = even last id byte; aired in the last 24 h): oldest first, skipped under the cap
+        -- while the caller's gate is closed.
+        UPDATE public.snippets
+        SET status = 'Processing', claimed_by_flow_run = p_flow_run_id
+        WHERE id = (
+            SELECT s.id
+            FROM public.snippets s
+            CROSS JOIN LATERAL (
+                SELECT COALESCE(
+                    (p_hold_mode = 'all' OR (p_hold_mode = 'half' AND get_byte(uuid_send(s.id), 15) % 2 = 0))
+                    AND s.recorded_at > now() - interval '24 hours',
+                    false
+                ) AS hold_arm
+            ) h
+            WHERE s.status = 'New'
+              AND NOT (
+                  COALESCE(p_gate_closed, false)
+                  AND h.hold_arm
+                  AND s.recorded_at > now() - make_interval(hours => COALESCE(p_hold_max_h, 16))
+              )
+            ORDER BY s.priority DESC, h.hold_arm DESC, CASE WHEN h.hold_arm THEN s.recorded_at END ASC, s.recorded_at DESC
+            LIMIT 1
+            FOR UPDATE OF s SKIP LOCKED
+        )
+        RETURNING (
+            row_to_json(public.snippets.*)::jsonb - 'audio_file'::text - 'stage_1_llm_response'::text
+        ) || jsonb_build_object(
+            'audio_file', (
+                SELECT jsonb_build_object(
+                    'radio_station_name', af.radio_station_name,
+                    'radio_station_code', af.radio_station_code,
+                    'location_state', af.location_state,
+                    'location_city', af.location_city,
+                    'recorded_at', af.recorded_at,
+                    'recording_day_of_week', af.recording_day_of_week
+                )
+                FROM public.audio_files af
+                WHERE af.id = public.snippets.audio_file
+            ),
+            'stage_1_llm_response', (
+                SELECT jsonb_build_object(
+                    'detection_result', s1lr.detection_result
+                )
+                FROM public.stage_1_llm_responses s1lr
+                WHERE s1lr.id = public.snippets.stage_1_llm_response
+            )
+        ) INTO snippet_record;
+    END IF;
 
     RETURN snippet_record;
 END;

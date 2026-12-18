@@ -1,7 +1,7 @@
 import json
 from datetime import datetime, timezone
 
-from processing_pipeline.model_config import stage4_reviewer_model
+from processing_pipeline.model_config import stage4_reviewer_flex_retries, stage4_reviewer_model
 from processing_pipeline.gemini_retry import with_retries
 from processing_pipeline.processing_utils import postprocess_snippet
 from processing_pipeline.kb_sources import parse_iso_date
@@ -173,6 +173,7 @@ async def process_snippet(supabase_client, snippet, prompt_versions):
 
         print("Reviewing the snippet with agentic pipeline...")
         reviewer_model = stage4_reviewer_model()
+        reviewer_flex_retries = stage4_reviewer_flex_retries()
         response, grounding_metadata = await with_retries(
             lambda: Stage4Executor.run_async(
                 snippet_id=snippet["id"],
@@ -184,6 +185,7 @@ async def process_snippet(supabase_client, snippet, prompt_versions):
                 current_time=datetime.now(timezone.utc).isoformat(),
                 prompt_versions=prompt_versions,
                 reviewer_model=reviewer_model,
+                reviewer_flex_retries=reviewer_flex_retries,
             )
         )
 
@@ -231,4 +233,8 @@ async def process_snippet(supabase_client, snippet, prompt_versions):
         else:
             error_msg = str(e)
         print(f"Failed to process snippet {snippet['id']}:\n{error_msg}")
-        supabase_client.set_snippet_status(snippet["id"], "Error", f"[Stage 4] {error_msg}")
+        try:
+            supabase_client.set_snippet_status(snippet["id"], "Error", f"[Stage 4] {error_msg}")
+        except Exception as status_error:
+            # Raising would end the loop; the clip stays Reviewing until the stuck sweep.
+            print(f"Could not mark snippet {snippet['id']} as Error: {type(status_error).__name__}: {status_error}")

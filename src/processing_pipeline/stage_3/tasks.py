@@ -1,7 +1,9 @@
+from dataclasses import replace
 from datetime import datetime, timezone
 from http import HTTPStatus
 import json
 import os
+import uuid
 
 from google import genai
 from google.genai import errors
@@ -14,12 +16,16 @@ from processing_pipeline.constants import (
 from processing_pipeline.gemini_retry import with_retries
 from processing_pipeline.processing_utils import postprocess_snippet
 from processing_pipeline.model_config import (
+    STAGE3_FLEX_DEFAULTS,
+    Stage3FlexHold,
     stage3_fallback_model,
+    stage3_flex_options,
     stage3_main_model,
     stage3_prefetch_sources,
+    stage3_prompt_cache,
     stage3_service_tier,
 )
-from processing_pipeline.stage_3.executors import Stage3Executor
+from processing_pipeline.stage_3.executors import FlexHold, HoldState, Stage3Executor
 from processing_pipeline.stage_3.web_tools import parallel_sources
 from processing_pipeline.supabase_utils import SupabaseClient
 from utils import optional_task
@@ -39,12 +45,14 @@ def fetch_a_specific_snippet_from_supabase(supabase_client, snippet_id):
 
 
 @optional_task(log_prints=True, retries=3)
-def fetch_a_new_snippet_from_supabase(supabase_client):
-    return __fetch_a_new_snippet_from_supabase(supabase_client)
+def fetch_a_new_snippet_from_supabase(supabase_client, flex_hold=None, gate_closed=False):
+    return __fetch_a_new_snippet_from_supabase(supabase_client, flex_hold, gate_closed)
 
 
-def __fetch_a_new_snippet_from_supabase(supabase_client):
-    response = supabase_client.get_a_new_snippet_and_reserve_it(flow_run.id)
+def __fetch_a_new_snippet_from_supabase(supabase_client, flex_hold, gate_closed):
+    response = supabase_client.get_a_new_snippet_and_reserve_it(
+        flow_run.id, flex_hold=flex_hold, gate_closed=gate_closed
+    )
     if response:
         print(f"Found a new snippet: {response['id']}")
         return response
@@ -87,7 +95,7 @@ def update_snippet_in_supabase(
         keywords_detected=gemini_response["keywords_detected"],
         language=gemini_response["language"],
         confidence_scores=gemini_response["confidence_scores"],
-        emotional_tone=gemini_response["emotional_tone"],
+        emotional_tone=gemini_response.get("emotional_tone"),
         context=gemini_response["context"],
         political_leaning=gemini_response["political_leaning"],
         grounding_metadata=grounding_metadata,
@@ -139,6 +147,18 @@ def __get_metadata(snippet):
     metadata["duration"] = snippet["duration"].split(":", 1)[1]
 
     return metadata
+
+
+def hold_state(snippet, flex_hold: Stage3FlexHold, gate_closed: bool) -> HoldState | None:
+    """The clip's place under STAGE3_FLEX_HOLD (VER-499); None without a recording time."""
+    if not snippet.get("recorded_at"):
+        return None
+    recorded_at = datetime.fromisoformat(snippet["recorded_at"]).astimezone(timezone.utc)
+    age_h = (datetime.now(timezone.utc) - recorded_at).total_seconds() / 3600
+    # Same arm rule as the reserve RPC (migration 20261208100000).
+    arm = flex_hold.mode == "all" or uuid.UUID(snippet["id"]).bytes[15] % 2 == 0
+    capped = arm and age_h >= flex_hold.max_h
+    return HoldState(arm=arm, age_h=age_h, capped=capped, wait=arm and not capped and not gate_closed)
 
 
 def stage_1_flagged(snippet) -> dict:
@@ -236,18 +256,40 @@ def copy_repeat_analysis(supabase_client, snippet, source):
 
 
 @optional_task(log_prints=True)
-async def analyze_snippet(gemini_client, audio_file, metadata, prompt_version: dict, prefetched_sources=None):
+async def analyze_snippet(
+    gemini_client, audio_file, metadata, prompt_version: dict, prefetched_sources=None, hold: HoldState | None = None
+):
+    """None when the clip is held for Flex: caught here, so a hold does not leave a Failed task run (VER-499)."""
     # Read outside with_retries: a bad value raises ValueError, which it would retry as transient.
     service_tier = stage3_service_tier()
-    return await with_retries(
-        lambda: analyze_with_fallback(
-            gemini_client, audio_file, metadata, prompt_version, service_tier, prefetched_sources
+    flex = stage3_flex_options()
+    cache_prompt = stage3_prompt_cache()
+
+    async def attempt():
+        nonlocal hold
+        # Only the first attempt may throw the clip back: a retry follows a paid call.
+        attempt_hold, hold = hold, hold and replace(hold, wait=False)
+        return await analyze_with_fallback(
+            gemini_client, audio_file, metadata, prompt_version, service_tier, prefetched_sources, flex, cache_prompt,
+            hold=attempt_hold,
         )
-    )
+
+    try:
+        return await with_retries(attempt)
+    except FlexHold:
+        return None
 
 
 async def analyze_with_fallback(
-    gemini_client, audio_file, metadata, prompt_version: dict, service_tier=None, prefetched_sources=None
+    gemini_client,
+    audio_file,
+    metadata,
+    prompt_version: dict,
+    service_tier=None,
+    prefetched_sources=None,
+    flex=STAGE3_FLEX_DEFAULTS,
+    cache_prompt=False,
+    hold: HoldState | None = None,
 ):
     model = stage3_main_model()
 
@@ -261,6 +303,9 @@ async def analyze_with_fallback(
             prompt_version=prompt_version,
             service_tier=service_tier,
             prefetched_sources=prefetched_sources,
+            flex=flex,
+            cache_prompt=cache_prompt,
+            hold=hold,
         )
     except (errors.ServerError, errors.ClientError) as e:
         if e.code in [HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN]:
@@ -282,6 +327,7 @@ async def analyze_with_fallback(
             prompt_version=prompt_version,
             service_tier=None,
             prefetched_sources=prefetched_sources,
+            hold=hold and replace(hold, wait=False),
         )
 
     return {
@@ -298,6 +344,7 @@ async def process_snippet(
     local_file: str,
     skip_review: bool,
     prompt_version: dict,
+    hold: HoldState | None = None,
 ):
     print(f"Processing snippet: {local_file}")
 
@@ -312,7 +359,16 @@ async def process_snippet(
             metadata=metadata,
             prompt_version=prompt_version,
             prefetched_sources=prefetched_sources,
+            hold=hold,
         )
+        if analyzing_response is None:
+            print(f"Flex hold: {snippet['id']} back to New, {hold.age_h:.1f} h old")
+            try:
+                supabase_client.set_snippet_status(snippet["id"], ProcessingStatus.NEW)
+            except Exception as e:
+                # Raising would end the loop; the clip stays Processing until the stuck sweep or the next restart.
+                print(f"Could not put snippet {snippet['id']} back to New: {type(e).__name__}: {e}")
+            return
 
         overall = analyzing_response["response"]["confidence_scores"]["overall"]
         needs_review = not skip_review and overall >= review_threshold(analyzing_response["analyzed_by"])
@@ -343,4 +399,8 @@ async def process_snippet(
         else:
             error_message = f"{type(e).__name__}: {e}"
         print(f"Failed to process {local_file}:\n{error_message}")
-        supabase_client.set_snippet_status(snippet["id"], ProcessingStatus.ERROR, error_message)
+        try:
+            supabase_client.set_snippet_status(snippet["id"], ProcessingStatus.ERROR, error_message)
+        except Exception as status_error:
+            # Raising would end the loop; the clip stays Processing until the stuck sweep.
+            print(f"Could not mark snippet {snippet['id']} as Error: {type(status_error).__name__}: {status_error}")

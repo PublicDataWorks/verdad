@@ -3,8 +3,9 @@ import json
 import os
 import threading
 import uuid
-from unittest.mock import Mock, patch
+from unittest.mock import ANY, Mock, call, patch
 
+import httpx
 import pytest
 from google.genai import errors
 from google.genai.types import (
@@ -15,15 +16,17 @@ from google.genai.types import (
     GenerateContentResponseUsageMetadata,
     HarmBlockThreshold,
     HarmCategory,
+    ServiceTier,
     ThinkingLevel,
 )
 from prefect.states import Cancelling, Crashed
 from pydub import AudioSegment
 
 from processing_pipeline.constants import GeminiModel, ProcessingStatus
-from processing_pipeline.gemini_retry import GEMINI_HTTP_OPTIONS
+from processing_pipeline.gemini_retry import FLEX_HTTP_OPTIONS, GEMINI_HTTP_OPTIONS
 from processing_pipeline.model_config import TranscriptionMethod
 from processing_pipeline.stage_1 import executors as stage_1_executors
+from processing_pipeline.stage_1 import tasks as stage_1_tasks
 from processing_pipeline.stage_1 import (
     GeminiTimestampTranscriptionGenerator,
     Stage1Executor,
@@ -104,7 +107,7 @@ def mock_gemini_client():
     """Mock the genai.Client the flows build from GOOGLE_GEMINI_KEY"""
     with patch("processing_pipeline.stage_1.flows.genai") as mock_genai:
         client = Mock()
-        client.models.generate_content.return_value.parsed = {"flagged_snippets": []}
+        client.models.generate_content.return_value = Mock(parsed={"flagged_snippets": []}, usage_metadata=None)
         mock_genai.Client.return_value = client
         yield client
 
@@ -219,7 +222,10 @@ class TestDetectionFunctions:
     def test_disinformation_detection_success(self):
         gemini_client = Mock()
         with patch("processing_pipeline.stage_1.tasks.Stage1Executor") as mock_executor:
-            mock_executor.run.return_value = {"flagged_snippets": [{"transcription": "Test snippet"}]}
+            mock_executor.run.return_value = (
+                {"flagged_snippets": [{"transcription": "Test snippet"}]},
+                {"prompt_token_count": 10455},
+            )
 
             result = disinformation_detection_with_gemini(
                 gemini_client,
@@ -233,6 +239,7 @@ class TestDetectionFunctions:
         # Every flagged snippet gets a uuid that later stages key on
         assert len(result["flagged_snippets"]) == 1
         uuid.UUID(result["flagged_snippets"][0]["uuid"])
+        assert result["token_usage"] == {"prompt_token_count": 10455}
         mock_executor.run.assert_called_once_with(
             gemini_client=gemini_client,
             model_name=GeminiModel.GEMINI_2_5_FLASH,
@@ -240,7 +247,19 @@ class TestDetectionFunctions:
             metadata={"station": "test"},
             prompt_version=PROMPT_VERSION,
             kb_context="kb",
+            flex=True,
         )
+
+    def test_a_prefect_retry_of_the_detection_task_skips_flex(self):
+        with (
+            patch("processing_pipeline.stage_1.tasks.Stage1Executor") as mock_executor,
+            patch("processing_pipeline.stage_1.tasks.task_run", Mock(run_count=2)),
+        ):
+            mock_executor.run.return_value = ({"flagged_snippets": []}, {})
+
+            disinformation_detection_with_gemini(Mock(), "T", {}, PROMPT_VERSION, GeminiModel.GEMINI_2_5_FLASH)
+
+        assert mock_executor.run.call_args.kwargs["flex"] is False
 
     def test_disinformation_detection_requires_client(self):
         with pytest.raises(ValueError, match="Gemini client is not provided"):
@@ -267,7 +286,7 @@ class TestStage1Executor:
     def test_run_success(self):
         client = self._client(parsed={"flagged_snippets": []})
 
-        result = Stage1Executor.run(
+        result, _ = Stage1Executor.run(
             gemini_client=client,
             model_name=GeminiModel.GEMINI_2_5_FLASH,
             timestamped_transcription="Test transcription",
@@ -333,6 +352,26 @@ class TestStage1Executor:
         }
         assert all(setting.threshold == HarmBlockThreshold.BLOCK_NONE for setting in safety_settings)
 
+    def test_run_returns_the_token_usage_of_the_detection_call(self):
+        client = self._client(parsed={"flagged_snippets": []})
+        client.models.generate_content.return_value.usage_metadata = GenerateContentResponseUsageMetadata(
+            prompt_token_count=10455, thoughts_token_count=210, candidates_token_count=85, total_token_count=10750
+        )
+
+        _, usage = Stage1Executor.run(client, GeminiModel.GEMINI_2_5_FLASH, "T", {}, PROMPT_VERSION)
+
+        assert usage == {
+            "prompt_token_count": 10455,
+            "cached_content_token_count": 0,
+            "candidates_token_count": 85,
+            "thoughts_token_count": 210,
+            "tool_use_prompt_token_count": 0,
+            "total_token_count": 10750,
+            "model": GeminiModel.GEMINI_2_5_FLASH,
+            "detection_cache": False,
+            "attempts": 1,
+        }
+
     def test_run_logs_prompt_and_cached_token_counts(self, capsys):
         client = self._client(parsed={"flagged_snippets": []})
         client.models.generate_content.return_value.usage_metadata = GenerateContentResponseUsageMetadata(
@@ -342,6 +381,18 @@ class TestStage1Executor:
         Stage1Executor.run(client, GeminiModel.GEMINI_2_5_FLASH, "T", {}, PROMPT_VERSION)
 
         assert "Detection token usage: prompt=10455 cached=5400" in capsys.readouterr().out
+
+    def test_run_logs_thinking_and_output_token_counts(self, capsys):
+        client = self._client(parsed={"flagged_snippets": []})
+        client.models.generate_content.return_value.usage_metadata = GenerateContentResponseUsageMetadata(
+            prompt_token_count=10455, cached_content_token_count=5400, thoughts_token_count=210, candidates_token_count=85
+        )
+
+        Stage1Executor.run(client, GeminiModel.GEMINI_2_5_FLASH, "T", {}, PROMPT_VERSION)
+
+        assert (
+            "Detection token usage: prompt=10455 cached=5400 thoughts=210 output=85" in capsys.readouterr().out
+        )
 
     def test_run_logs_zero_cached_tokens_when_gemini_reports_none(self, capsys):
         client = self._client(parsed={"flagged_snippets": []})
@@ -409,7 +460,7 @@ class TestStage1DetectionCache:
     def test_switch_on_caches_the_fixed_part_and_sends_the_rest(self):
         client = self._client()
 
-        assert self._run(client) == {"flagged_snippets": []}
+        assert self._run(client)[0] == {"flagged_snippets": []}
 
         _, cache_kwargs = client.caches.create.call_args
         assert cache_kwargs["model"] == GeminiModel.GEMINI_3_8_FLASH
@@ -442,7 +493,7 @@ class TestStage1DetectionCache:
         client = self._client()
         client.caches.create.side_effect = errors.ClientError(400, {"error": {"message": "too small"}})
 
-        assert self._run(client) == {"flagged_snippets": []}
+        assert self._run(client)[0] == {"flagged_snippets": []}
         self._run(client)
 
         assert client.caches.create.call_count == 1
@@ -451,7 +502,46 @@ class TestStage1DetectionCache:
         assert kwargs["config"].system_instruction == "system"
         assert kwargs["config"].cached_content is None
 
-    def test_cached_call_failure_runs_uncached_and_waits_before_the_next_try(self):
+    @pytest.mark.parametrize(
+        "error",
+        [
+            errors.ServerError(503, {"error": {"message": "The model is overloaded."}}),
+            errors.ServerError(504, {"error": {"message": "Deadline expired."}}),
+            errors.ClientError(429, {"error": {"message": "Resource exhausted."}}),
+        ],
+    )
+    def test_transient_failure_of_a_cached_call_redoes_it_uncached_and_keeps_the_cache(self, error):
+        client = self._client()
+        ok = client.models.generate_content.return_value
+        client.models.generate_content.side_effect = [error, ok, ok]
+
+        self._run(client)
+        self._run(client)
+
+        assert client.caches.create.call_count == 1
+        _, redo, next_call = client.models.generate_content.call_args_list
+        assert redo.kwargs["contents"] == [self.WHOLE]
+        assert redo.kwargs["config"].cached_content is None
+        assert next_call.kwargs["config"].cached_content == "cachedContents/abc"
+
+    def test_token_usage_says_the_call_ran_on_the_cache(self):
+        _, usage = self._run(self._client())
+
+        assert (usage["detection_cache"], usage["attempts"]) == (True, 1)
+
+    def test_token_usage_counts_the_failed_cached_call_as_an_attempt(self):
+        client = self._client()
+        ok = client.models.generate_content.return_value
+        client.models.generate_content.side_effect = [
+            errors.ServerError(503, {"error": {"message": "The model is overloaded."}}),
+            ok,
+        ]
+
+        _, usage = self._run(client)
+
+        assert (usage["detection_cache"], usage["attempts"]) == (False, 2)
+
+    def test_cache_refused_by_gemini_runs_uncached_and_waits_before_the_next_try(self):
         client = self._client()
         ok = client.models.generate_content.return_value
         client.models.generate_content.side_effect = [
@@ -460,7 +550,7 @@ class TestStage1DetectionCache:
             ok,
         ]
 
-        assert self._run(client) == {"flagged_snippets": []}
+        assert self._run(client)[0] == {"flagged_snippets": []}
         self._run(client)
 
         assert client.caches.create.call_count == 1
@@ -477,6 +567,90 @@ class TestStage1DetectionCache:
         _, kwargs = client.models.generate_content.call_args
         assert kwargs["contents"] == ["prompt"]
         assert kwargs["config"].system_instruction == "system"
+
+
+class TestStage1DetectionFlex:
+    BUSY = errors.ServerError(503, {"error": {"message": "The model is overloaded."}})
+
+    @pytest.fixture(autouse=True)
+    def _flex_on_cache_on(self, monkeypatch):
+        monkeypatch.setenv("STAGE1_SERVICE_TIER", "flex")
+        monkeypatch.setenv("STAGE1_DETECTION_CACHE", "true")
+        stage_1_executors._DETECTION_CACHES.clear()
+
+    _client = staticmethod(TestStage1DetectionCache._client)
+    _run = staticmethod(TestStage1DetectionCache._run)
+
+    @staticmethod
+    def _configs(client):
+        return [kwargs["config"] for _, kwargs in client.models.generate_content.call_args_list]
+
+    def test_standard_by_default(self, monkeypatch):
+        monkeypatch.delenv("STAGE1_SERVICE_TIER")
+        client = self._client()
+
+        _, usage = self._run(client)
+
+        (config,) = self._configs(client)
+        assert (config.service_tier, config.http_options) == (None, None)
+        assert "flex" not in usage
+
+    def test_flex_call_reads_the_cache_and_gets_the_long_timeout(self):
+        client = self._client()
+
+        _, usage = self._run(client)
+
+        (config,) = self._configs(client)
+        assert (config.service_tier, config.http_options) == (ServiceTier.FLEX, FLEX_HTTP_OPTIONS)
+        assert config.cached_content == "cachedContents/abc"
+        assert (usage["flex"], usage["detection_cache"], usage["attempts"]) == (True, True, 1)
+
+    @pytest.mark.parametrize(
+        "error",
+        [BUSY, errors.ClientError(429, {"error": {"message": "Resource exhausted."}}), httpx.ReadTimeout("slow")],
+    )
+    def test_a_refused_flex_call_is_redone_once_on_standard_and_stays_on_the_cache(self, error):
+        client = self._client()
+        client.models.generate_content.side_effect = [error, client.models.generate_content.return_value]
+
+        _, usage = self._run(client)
+
+        flex, standard = self._configs(client)
+        assert flex.service_tier == ServiceTier.FLEX
+        assert (standard.service_tier, standard.http_options) == (None, None)
+        assert standard.cached_content == "cachedContents/abc"
+        assert (usage["flex"], usage["detection_cache"], usage["attempts"]) == (False, True, 2)
+
+    def test_flex_switched_off_by_the_caller_goes_straight_to_standard(self):
+        client = self._client()
+
+        _, usage = Stage1Executor.run(client, GeminiModel.GEMINI_3_8_FLASH, "T", {}, CACHEABLE_PROMPT_VERSION, flex=False)
+
+        (config,) = self._configs(client)
+        assert (config.service_tier, config.http_options) == (None, None)
+        assert (usage["flex"], usage["attempts"]) == (False, 1)
+
+    def test_flex_without_the_cache_sends_the_whole_prompt(self, monkeypatch):
+        monkeypatch.delenv("STAGE1_DETECTION_CACHE")
+        client = self._client()
+        client.models.generate_content.side_effect = [self.BUSY, client.models.generate_content.return_value]
+
+        _, usage = self._run(client)
+
+        flex, standard = self._configs(client)
+        assert (flex.service_tier, flex.system_instruction, flex.cached_content) == (ServiceTier.FLEX, "system", None)
+        assert (standard.service_tier, standard.system_instruction) == (None, "system")
+        assert (usage["flex"], usage["detection_cache"], usage["attempts"]) == (False, False, 2)
+
+    def test_a_cache_refusal_on_flex_still_ends_uncached_on_standard(self):
+        client = self._client()
+        refused = errors.ClientError(403, {"error": {"message": "CachedContent not found (or permission denied)"}})
+        client.models.generate_content.side_effect = [refused, refused, client.models.generate_content.return_value]
+
+        _, usage = self._run(client)
+
+        assert [c.cached_content for c in self._configs(client)] == ["cachedContents/abc", "cachedContents/abc", None]
+        assert (usage["flex"], usage["detection_cache"], usage["attempts"]) == (False, False, 3)
 
 
 class TestGeminiTimestampTranscriptionGenerator:
@@ -647,6 +821,7 @@ class TestProcessAudioFile:
             kb_context="kb context",
         )
         mock_supabase_client.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription="initial transcription",
             initial_detection_result={"flagged_snippets": [{"transcription": "maybe"}]},
@@ -699,6 +874,7 @@ class TestProcessAudioFile:
         mock_tasks["transcribe"].assert_not_called()
         mock_tasks["detect"].assert_not_called()
         mock_supabase_client.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription="initial transcription",
             initial_detection_result={"flagged_snippets": []},
@@ -729,6 +905,14 @@ class TestProcessAudioFile:
         mock_supabase_client.insert_stage_1_llm_response.assert_not_called()
         mock_supabase_client.set_audio_file_status.assert_called_once_with(1, ProcessingStatus.ERROR, "Test error")
 
+    def test_error_survives_a_failed_status_write(self, mock_supabase_client, mock_tasks, capsys):
+        mock_tasks["initial_transcription"].side_effect = Exception("Test error")
+        mock_supabase_client.set_audio_file_status.side_effect = RuntimeError("db down")
+
+        self._run(mock_supabase_client)
+
+        assert "Could not mark audio file 1 as Error: RuntimeError: db down" in capsys.readouterr().out
+
     def test_insert_stage_1_llm_response(self, mock_supabase_client):
         insert_stage_1_llm_response(
             supabase_client=mock_supabase_client,
@@ -742,6 +926,7 @@ class TestProcessAudioFile:
         )
 
         mock_supabase_client.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription="Test transcription",
             initial_detection_result={"test": "result"},
@@ -752,6 +937,42 @@ class TestProcessAudioFile:
             detection_prompt_version_id=None,
             transcription_prompt_version_id=None,
         )
+
+    ROW = {
+        "audio_file_id": 1,
+        "initial_transcription": "Test transcription",
+        "initial_detection_result": None,
+        "transcriptor": "faster-whisper-large-v3",
+        "timestamped_transcription": None,
+        "detection_result": {"flagged_snippets": []},
+        "status": "Processed",
+    }
+
+    def test_each_stage_1_row_gets_its_own_id(self, mock_supabase_client):
+        insert_stage_1_llm_response(supabase_client=mock_supabase_client, **self.ROW)
+        insert_stage_1_llm_response(supabase_client=mock_supabase_client, **self.ROW)
+
+        first, second = (c.kwargs["id"] for c in mock_supabase_client.insert_stage_1_llm_response.call_args_list)
+        uuid.UUID(first)
+        uuid.UUID(second)
+        assert first != second
+
+    def test_a_retry_of_the_insert_sends_the_same_row_id(self):
+        supabase_client = Mock()
+        supabase_client.insert_stage_1_llm_response.side_effect = [httpx.RemoteProtocolError("Server disconnected"), None]
+        retried_task = stage_1_tasks.insert_stage_1_llm_response_row
+
+        def prefect_retry(*args, **kwargs):
+            try:
+                return retried_task(*args, **kwargs)
+            except httpx.RemoteProtocolError:
+                return retried_task(*args, **kwargs)
+
+        with patch.object(stage_1_tasks, "insert_stage_1_llm_response_row", prefect_retry):
+            insert_stage_1_llm_response(supabase_client=supabase_client, **self.ROW)
+
+        first, second = (c.kwargs["id"] for c in supabase_client.insert_stage_1_llm_response.call_args_list)
+        assert first == second
 
 
 class TestInitialDisinformationDetectionFlow:
@@ -894,8 +1115,18 @@ class TestMaintenanceFlows:
     def test_undo_disinformation_detection(self, mock_supabase_client):
         undo_disinformation_detection([1, 2])
 
-        mock_supabase_client.reset_audio_file_status.assert_called_once_with([1, 2])
-        mock_supabase_client.delete_stage_1_llm_responses.assert_called_once_with([1, 2])
+        assert mock_supabase_client.mock_calls == [
+            call.delete_stage_1_llm_responses([1, 2]),
+            call.reset_audio_file_status([1, 2]),
+        ]
+
+    def test_undo_disinformation_detection_keeps_the_status_when_the_delete_fails(self, mock_supabase_client):
+        mock_supabase_client.delete_stage_1_llm_responses.side_effect = RuntimeError("delete failed")
+
+        with pytest.raises(RuntimeError, match="delete failed"):
+            undo_disinformation_detection([1, 2])
+
+        mock_supabase_client.reset_audio_file_status.assert_not_called()
 
     def test_undo_disinformation_detection_without_ids(self, mock_supabase_client):
         undo_disinformation_detection([])

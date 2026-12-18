@@ -28,6 +28,12 @@ TRANSIENT_CODES = {
     "520",
     "522",
     "524",
+    # Cloudflare could not connect to the origin, so the call never ran. 527 is out: Cloudflare no longer lists it.
+    "521",
+    "523",
+    "525",
+    "526",
+    "530",
 }
 TRANSIENT_CODE_PREFIXES = ("08",)
 TRANSIENT_HTTP_ERRORS = (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError)
@@ -71,8 +77,11 @@ class SupabaseClient:
     def get_a_new_stage_1_llm_response_and_reserve_it(self):
         return self._reserve_work("fetch_a_new_stage_1_llm_response_and_reserve_it")
 
-    def get_a_new_snippet_and_reserve_it(self, flow_run_id=None):
-        params = {"p_flow_run_id": str(flow_run_id)} if flow_run_id else None
+    def get_a_new_snippet_and_reserve_it(self, flow_run_id=None, flex_hold=None, gate_closed=False):
+        params = {"p_flow_run_id": str(flow_run_id)} if flow_run_id else {}
+        if flex_hold:
+            # Only with the Flex hold on: the function before migration 20261208100000 rejects these (VER-499)
+            params |= {"p_hold_mode": flex_hold.mode, "p_hold_max_h": flex_hold.max_h, "p_gate_closed": gate_closed}
         return self._reserve_work("fetch_a_new_snippet_and_reserve_it", params)
 
     def release_flow_run_snippets(self, flow_run_id, count_attempt):
@@ -195,6 +204,7 @@ class SupabaseClient:
 
     def insert_stage_1_llm_response(
         self,
+        id,
         audio_file_id,
         initial_transcription,
         initial_detection_result,
@@ -205,10 +215,12 @@ class SupabaseClient:
         detection_prompt_version_id=None,
         transcription_prompt_version_id=None,
     ):
+        # ignore_duplicates: a retry of an insert that already landed writes nothing (VER-505)
         response = (
             self.client.table("stage_1_llm_responses")
-            .insert(
+            .upsert(
                 {
+                    "id": id,
                     "audio_file": audio_file_id,
                     "initial_transcription": initial_transcription,
                     "initial_detection_result": initial_detection_result,
@@ -218,11 +230,13 @@ class SupabaseClient:
                     "status": status,
                     "detection_prompt_version_id": detection_prompt_version_id,
                     "transcription_prompt_version_id": transcription_prompt_version_id,
-                }
+                },
+                on_conflict="id",
+                ignore_duplicates=True,
             )
             .execute()
         )
-        return response.data[0]
+        return response.data[0] if response.data else None
 
     def insert_snippet(
         self,
@@ -242,7 +256,7 @@ class SupabaseClient:
 
         response = (
             self.client.table("snippets")
-            .insert(
+            .upsert(
                 {
                     "id": uuid,
                     "audio_file": audio_file_id,
@@ -253,7 +267,9 @@ class SupabaseClient:
                     "duration": duration,
                     "start_time": start_time,
                     "end_time": end_time,
-                }
+                },
+                on_conflict="id",
+                ignore_duplicates=True,
             )
             .execute()
         )

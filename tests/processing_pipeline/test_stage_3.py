@@ -1,7 +1,9 @@
 import asyncio
+import copy
 import json
 import os
 from collections import defaultdict
+from datetime import datetime, timedelta, timezone
 from unittest import mock
 from unittest.mock import AsyncMock, Mock, call, patch
 
@@ -13,10 +15,13 @@ from prefect.states import Cancelling, Crashed
 
 from processing_pipeline.constants import GeminiModel, ProcessingStatus
 from processing_pipeline.gemini_retry import GEMINI_HTTP_OPTIONS
+from processing_pipeline.model_config import Stage3FlexHold, Stage3FlexOptions, stage3_restructure_model
+from processing_pipeline.processing_utils import USAGE_FIELDS
 from processing_pipeline.stage_3 import (
     Stage3Executor,
     copy_repeat_analysis,
     download_audio_file_from_s3,
+    executors,
     fetch_a_new_snippet_from_supabase,
     fetch_a_specific_snippet_from_supabase,
     find_repeat_source,
@@ -26,8 +31,9 @@ from processing_pipeline.stage_3 import (
     stage_1_excerpt,
     update_snippet_in_supabase,
 )
-from processing_pipeline.stage_3.executors import USAGE_FIELDS
 from processing_pipeline.stage_3.flows import reset_snippet_status_hook
+from processing_pipeline.stage_3.tasks import hold_state
+from processing_pipeline.stage_3.models import Stage3Output, fill_text_from_context
 
 SNIPPET_SELECT = (
     "*, audio_file(radio_station_name, radio_station_code, location_state, location_city, recorded_at, "
@@ -40,6 +46,17 @@ PROMPT_VERSION = {
     "system_instruction": "system",
     "output_schema": {"type": "object"},
 }
+
+
+EVEN_ID = "00000000-0000-4000-8000-000000000002"
+ODD_ID = "00000000-0000-4000-8000-000000000001"
+HALF = Stage3FlexHold(mode="half", max_h=16)
+WAITING = executors.HoldState(arm=True, age_h=3.0, capped=False, wait=True)
+
+
+def aired(hours_ago, snippet_id=EVEN_ID):
+    recorded_at = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+    return {"id": snippet_id, "recorded_at": recorded_at.isoformat()}
 
 
 class StopLoop(Exception):
@@ -58,6 +75,67 @@ def model_response(text, parts=(), finish_reason=FinishReason.STOP):
         usage_metadata=None,
         candidates=[Mock(content=Mock(parts=list(parts)), finish_reason=finish_reason)],
     )
+
+
+SLIM_FIELDS = ("transcription", "translation", "emotional_tone", "thought_summaries")
+
+
+def stage3_answer(slim=False):
+    """A full answer Stage3Output accepts; slim leaves out the four optional fields."""
+    both = {"spanish": "x", "english": "x"}
+    checklist = (
+        "specific_claims_quoted",
+        "evidence_provided",
+        "scoring_falsity",
+        "defensible_to_factcheckers",
+        "consistent_explanations",
+        "uncertain_claims_scored_low",
+    )
+    answer = {
+        "transcription": "model transcription",
+        "translation": "model translation",
+        "title": both,
+        "summary": both,
+        "explanation": both,
+        "disinformation_categories": [both],
+        "keywords_detected": ["k"],
+        "language": {"primary_language": "Spanish", "dialect": "d", "register": "r"},
+        "context": {
+            "before": "antes ",
+            "before_en": "before ",
+            "main": "principal",
+            "main_en": "main",
+            "after": " después",
+            "after_en": " after",
+        },
+        "confidence_scores": {
+            "overall": 10,
+            "verification_status": "uncertain",
+            "analysis": {
+                "claims": [],
+                "validation_checklist": dict.fromkeys(checklist, True),
+                "score_adjustments": {"initial_score": 10, "final_score": 10, "adjustment_reason": "r"},
+            },
+            "categories": [],
+        },
+        "emotional_tone": [],
+        "political_leaning": {
+            "score": 0.0,
+            "evidence": dict.fromkeys(("policy_positions", "arguments", "rhetoric", "sources", "solutions"), []),
+            "explanation": both | {"score_adjustments": {"initial_score": 0, "final_score": 0, "reasoning": "r"}},
+        },
+        "thought_summaries": "th",
+        "verification_evidence": {
+            "searches_performed": [],
+            "verification_summary": {
+                "total_searches": 0,
+                "claims_contradicted": 0,
+                "claims_unverifiable": 0,
+                "key_findings": "k",
+            },
+        },
+    }
+    return {k: v for k, v in answer.items() if k not in SLIM_FIELDS} if slim else answer
 
 
 class TestStage3:
@@ -203,7 +281,48 @@ class TestStage3:
             current_run.id = "run-1"
             fetch_a_new_snippet_from_supabase(mock_supabase_client)
 
-        mock_supabase_client.get_a_new_snippet_and_reserve_it.assert_called_once_with("run-1")
+        mock_supabase_client.get_a_new_snippet_and_reserve_it.assert_called_once_with(
+            "run-1", flex_hold=None, gate_closed=False
+        )
+
+    def test_fetch_new_snippet_passes_the_flex_hold_to_the_claim(self, mock_supabase_client):
+        fetch_a_new_snippet_from_supabase(mock_supabase_client, HALF, True)
+
+        mock_supabase_client.get_a_new_snippet_and_reserve_it.assert_called_once_with(
+            None, flex_hold=HALF, gate_closed=True
+        )
+
+    # --- hold_state (VER-499) ----------------------------------------------------
+
+    @pytest.mark.parametrize(
+        "mode, snippet_id, arm",
+        [("half", EVEN_ID, True), ("half", ODD_ID, False), ("all", ODD_ID, True)],
+    )
+    def test_hold_state_arm_is_the_even_last_id_byte_under_half(self, mode, snippet_id, arm):
+        # Same rule as the reserve RPC: tests/test_fetch_a_new_snippet_sql.py pins the SQL side
+        state = hold_state(aired(3, snippet_id), Stage3FlexHold(mode=mode, max_h=16), gate_closed=False)
+
+        assert (state.arm, state.capped, state.wait) == (arm, False, arm)
+        assert state.age_h == pytest.approx(3, abs=0.01)
+
+    @pytest.mark.parametrize("hours_ago, capped", [(15.9, False), (16.1, True), (30, True)])
+    def test_hold_state_past_the_cap_never_waits(self, hours_ago, capped):
+        state = hold_state(aired(hours_ago), HALF, gate_closed=False)
+
+        assert (state.arm, state.capped, state.wait) == (True, capped, not capped)
+
+    def test_hold_state_other_arm_is_never_capped(self):
+        state = hold_state(aired(30, ODD_ID), HALF, gate_closed=False)
+
+        assert (state.arm, state.capped, state.wait) == (False, False, False)
+
+    def test_hold_state_never_waits_while_the_gate_is_closed(self):
+        state = hold_state(aired(3), HALF, gate_closed=True)
+
+        assert (state.arm, state.capped, state.wait) == (True, False, False)
+
+    def test_hold_state_without_a_recording_time_is_none(self):
+        assert hold_state({"id": EVEN_ID, "recorded_at": None}, HALF, gate_closed=False) is None
 
     def test_download_audio_file(self, mock_s3_client):
         assert download_audio_file_from_s3(mock_s3_client, "test-bucket", "test/path.mp3") == "path.mp3"
@@ -243,6 +362,22 @@ class TestStage3:
             stage_3_prompt_version_id=None,
         )
 
+    def test_update_snippet_without_emotional_tone(self, mock_supabase_client, mock_gemini_response):
+        del mock_gemini_response["emotional_tone"]
+
+        update_snippet_in_supabase(
+            supabase_client=mock_supabase_client,
+            snippet_id="test-id",
+            gemini_response=mock_gemini_response,
+            grounding_metadata="gm",
+            thought_summaries="thoughts",
+            analyzed_by=GeminiModel.GEMINI_2_5_PRO,
+            status=ProcessingStatus.PROCESSED,
+            error_message=None,
+        )
+
+        assert mock_supabase_client.update_snippet.call_args.kwargs["emotional_tone"] is None
+
     def test_get_metadata(self, sample_snippet):
         result = get_metadata(sample_snippet)
 
@@ -272,6 +407,12 @@ class TestStage3:
         assert stage_1_excerpt(sample_snippet) == "Test transcription"
         # Reading the excerpt must not consume the flagged snippet get_metadata needs later
         assert get_metadata(sample_snippet)["transcription"] == "Test transcription"
+
+    def test_stage_1_token_usage_changes_nothing_stage_3_reads(self, sample_snippet):
+        expected = (get_metadata(copy.deepcopy(sample_snippet)), stage_1_excerpt(sample_snippet))
+        sample_snippet["stage_1_llm_response"]["detection_result"]["token_usage"] = {"prompt_token_count": 10455}
+
+        assert (get_metadata(sample_snippet), stage_1_excerpt(sample_snippet)) == expected
 
     def test_stage_1_excerpt_missing(self, sample_snippet):
         sample_snippet["id"] = "other-id"
@@ -427,6 +568,9 @@ class TestStage3:
             prompt_version=PROMPT_VERSION,
             service_tier=None,
             prefetched_sources=None,
+            flex=Stage3FlexOptions(),
+            cache_prompt=False,
+            hold=None,
         )
         kwargs = mock_supabase_client.update_snippet.call_args.kwargs
         assert kwargs["status"] == ProcessingStatus.READY_FOR_REVIEW
@@ -619,6 +763,67 @@ class TestStage3:
         mock_sleep.assert_not_awaited()
         assert mock_supabase_client.set_snippet_status.call_args.args[1] == ProcessingStatus.ERROR
 
+    # --- Flex hold (VER-499) -------------------------------------------------------
+
+    def _process_held(self, supabase_client, snippet, run):
+        with patch("processing_pipeline.stage_3.tasks.Stage3Executor.run_async", new=run), patch(
+            "processing_pipeline.gemini_retry.asyncio.sleep", new=AsyncMock()
+        ) as mock_sleep, patch("processing_pipeline.stage_3.tasks.postprocess_snippet"):
+            asyncio.run(
+                process_snippet(
+                    supabase_client=supabase_client,
+                    gemini_client=Mock(),
+                    snippet=snippet,
+                    local_file="test.mp3",
+                    skip_review=True,
+                    prompt_version=PROMPT_VERSION,
+                    hold=WAITING,
+                )
+            )
+        return mock_sleep
+
+    def test_process_snippet_puts_a_held_clip_back_to_new(self, mock_supabase_client, sample_snippet, capsys):
+        run = AsyncMock(side_effect=executors.FlexHold("refused"))
+
+        mock_sleep = self._process_held(mock_supabase_client, sample_snippet, run)
+
+        run.assert_awaited_once()  # no retry round, no fallback model
+        mock_sleep.assert_not_awaited()
+        mock_supabase_client.set_snippet_status.assert_called_once_with("test-id", ProcessingStatus.NEW)
+        mock_supabase_client.update_snippet.assert_not_called()
+        assert "Flex hold: test-id back to New, 3.0 h old" in capsys.readouterr().out
+
+    def test_process_snippet_survives_a_failed_back_to_new_write(self, mock_supabase_client, sample_snippet, capsys):
+        mock_supabase_client.set_snippet_status.side_effect = RuntimeError("db down")
+
+        self._process_held(mock_supabase_client, sample_snippet, AsyncMock(side_effect=executors.FlexHold("refused")))
+
+        mock_supabase_client.set_snippet_status.assert_called_once_with("test-id", ProcessingStatus.NEW)
+        assert "Could not put snippet test-id back to New: RuntimeError: db down" in capsys.readouterr().out
+
+    def test_process_snippet_holds_on_the_first_attempt_only(
+        self, mock_supabase_client, sample_snippet, analysis_result
+    ):
+        run = AsyncMock(side_effect=[ValueError("No response from Gemini."), analysis_result])
+
+        self._process_held(mock_supabase_client, sample_snippet, run)
+
+        # The retry follows a paid attempt, so it must not throw the clip back
+        assert [c.kwargs["hold"].wait for c in run.await_args_list] == [True, False]
+        assert run.await_args_list[1].kwargs["hold"].arm is True
+        assert mock_supabase_client.update_snippet.call_args.kwargs["status"] == ProcessingStatus.PROCESSED
+
+    def test_process_snippet_fallback_model_records_the_hold_and_never_waits(
+        self, mock_supabase_client, sample_snippet, analysis_result
+    ):
+        server_error = errors.ServerError(500, {"error": {"message": "internal", "status": "INTERNAL"}})
+        run = AsyncMock(side_effect=[server_error, analysis_result])
+
+        self._process_held(mock_supabase_client, sample_snippet, run)
+
+        fallback_hold = run.await_args_list[1].kwargs["hold"]
+        assert (fallback_hold.arm, fallback_hold.age_h, fallback_hold.wait) == (True, 3.0, False)
+
     def test_process_snippet_bad_service_tier_fails_without_retries(
         self, mock_supabase_client, sample_snippet, monkeypatch
     ):
@@ -633,6 +838,45 @@ class TestStage3:
         snippet_id, status, error_message = mock_supabase_client.set_snippet_status.call_args.args
         assert (snippet_id, status) == ("test-id", ProcessingStatus.ERROR)
         assert "STAGE3_SERVICE_TIER='flexx'" in error_message
+
+    def test_process_snippet_passes_the_flex_options_to_the_main_model(
+        self, mock_supabase_client, sample_snippet, analysis_result, monkeypatch
+    ):
+        monkeypatch.setenv("STAGE3_FLEX_RETRIES", "3")
+        with patch(
+            "processing_pipeline.stage_3.tasks.Stage3Executor.run_async", new=AsyncMock(return_value=analysis_result)
+        ) as mock_run, patch("processing_pipeline.stage_3.tasks.postprocess_snippet"):
+            self._process(mock_supabase_client, sample_snippet, skip_review=True)
+
+        assert mock_run.await_args.kwargs["flex"] == Stage3FlexOptions(retries=3)
+
+    def test_process_snippet_prompt_cache_applies_to_the_main_model_only(
+        self, mock_supabase_client, sample_snippet, analysis_result, monkeypatch
+    ):
+        monkeypatch.setenv("STAGE3_PROMPT_CACHE", "true")
+        bad_request = errors.ClientError(400, {"error": {"message": "invalid", "status": "INVALID_ARGUMENT"}})
+        with patch(
+            "processing_pipeline.stage_3.tasks.Stage3Executor.run_async",
+            new=AsyncMock(side_effect=[bad_request, analysis_result]),
+        ) as mock_run, patch("processing_pipeline.stage_3.tasks.postprocess_snippet"):
+            self._process(mock_supabase_client, sample_snippet, skip_review=True)
+
+        main, fallback = mock_run.await_args_list
+        assert main.kwargs["cache_prompt"] is True
+        assert not fallback.kwargs.get("cache_prompt")
+
+    def test_process_snippet_bad_flex_retries_fails_without_retries(
+        self, mock_supabase_client, sample_snippet, monkeypatch
+    ):
+        monkeypatch.setenv("STAGE3_FLEX_RETRIES", "many")
+        with patch("processing_pipeline.stage_3.tasks.Stage3Executor.run_async", new=AsyncMock()) as mock_run, patch(
+            "processing_pipeline.gemini_retry.asyncio.sleep", new=AsyncMock()
+        ) as mock_sleep:
+            self._process(mock_supabase_client, sample_snippet, skip_review=True)
+
+        mock_run.assert_not_awaited()
+        mock_sleep.assert_not_awaited()
+        assert "STAGE3_FLEX_RETRIES='many'" in mock_supabase_client.set_snippet_status.call_args.args[2]
 
     PREFETCHED = [{"title": "AP story", "url": "https://apnews.com/article/x", "excerpts": ["first"]}]
 
@@ -719,10 +963,20 @@ class TestStage3:
             "test-id", ProcessingStatus.ERROR, "RuntimeError: Test error"
         )
 
+    def test_process_snippet_survives_a_failed_error_write(self, mock_supabase_client, sample_snippet, capsys):
+        mock_supabase_client.set_snippet_status.side_effect = RuntimeError("db down")
+        with patch(
+            "processing_pipeline.stage_3.tasks.Stage3Executor.run_async",
+            new=AsyncMock(side_effect=RuntimeError("Test error")),
+        ):
+            self._process(mock_supabase_client, sample_snippet, skip_review=False)
+
+        assert "Could not mark snippet test-id as Error: RuntimeError: db down" in capsys.readouterr().out
+
     def test_process_snippet_invalid_response(self, mock_supabase_client, sample_snippet, mock_gemini_client):
         """Unparseable analysis + failed schema restructuring is recorded as an error on the snippet"""
         analysis_response = model_response("not json at all")
-        restructure_response = Mock(parsed=None, candidates=[Mock(finish_reason=FinishReason.STOP)])
+        restructure_response = Mock(usage_metadata=None, parsed=None, candidates=[Mock(finish_reason=FinishReason.STOP)])
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response] * 4
 
         with patch("processing_pipeline.gemini_retry.asyncio.sleep", new=AsyncMock()) as mock_sleep:
@@ -748,18 +1002,60 @@ class TestStage3:
             )
         )
 
+    def test_stage_3_executor_retries_flex_as_the_options_say(self, mock_gemini_client, monkeypatch):
+        monkeypatch.setattr(executors, "FLEX_BREAKER", executors.FlexBreaker())
+        at_capacity = errors.ServerError(503, {"error": {"message": "busy", "status": "UNAVAILABLE"}})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
+        mock_gemini_client.aio.models.generate_content.side_effect = [
+            at_capacity,
+            model_response('{"test": "response"}'),
+            restructure_response,
+        ]
+
+        with patch("processing_pipeline.stage_3.executors.asyncio.sleep", new=AsyncMock()):
+            result = self._run_executor(
+                mock_gemini_client, service_tier=ServiceTier.FLEX, flex=Stage3FlexOptions(retries=1)
+            )
+
+        turns = json.loads(result["grounding_metadata"])["token_usage"]["turns"]
+        assert [(turn["flex"], turn["flex_tries"]) for turn in turns] == [(True, 2)]
+
+    def test_stage_3_executor_reads_the_fixed_prompt_from_the_cache_when_asked(self, mock_gemini_client, monkeypatch):
+        monkeypatch.setattr(executors.prompt_cache, "_CACHES", {})
+        mock_gemini_client.caches.list.return_value = []
+        mock_gemini_client.caches.create.return_value.name = "cachedContents/abc"
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
+        mock_gemini_client.aio.models.generate_content.side_effect = [
+            model_response('{"test": "response"}'),
+            restructure_response,
+        ]
+
+        self._run_executor(mock_gemini_client, cache_prompt=True)
+
+        first = mock_gemini_client.aio.models.generate_content.await_args_list[0].kwargs
+        assert first["config"].cached_content == "cachedContents/abc"
+        assert first["contents"][0].parts[0].text.startswith("\n\n## Snippet Data")
+        cached = mock_gemini_client.caches.create.call_args.kwargs["config"]
+        assert cached.contents[0].parts[0].text == PROMPT_VERSION["user_prompt"]
+        assert cached.system_instruction == PROMPT_VERSION["system_instruction"]
+
     def test_stage_3_executor_restructures_with_schema(self, mock_gemini_client):
         analysis_response = model_response('{"test": "response"}')
-        restructure_response = Mock(parsed={"test": "response", "is_convertible": True})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
 
         result = self._run_executor(mock_gemini_client)
 
         assert result["response"] == {"test": "response", "is_convertible": True}
         # no verification_evidence in the output, no tool ran
+        zeros = dict.fromkeys(USAGE_FIELDS, 0)
         assert json.loads(result["grounding_metadata"]) == {
             "tool_usage": {"calls": {}, "sources_by_tool": {}},
-            "token_usage": dict.fromkeys(USAGE_FIELDS, 0),
+            "token_usage": {
+                **zeros,
+                "turns": [{**zeros, "flex": False, "flex_tries": 0}],
+                "restructure": {**zeros, "model": stage3_restructure_model()},
+            },
         }
         assert result["thought_summaries"] is None
         assert result["usage"] == dict.fromkeys(USAGE_FIELDS, 0)  # the response double reports no usage
@@ -780,7 +1076,7 @@ class TestStage3:
     def test_stage_3_executor_thinking_and_restructure_model_on_gemini_3(self, mock_gemini_client, monkeypatch):
         monkeypatch.setenv("STAGE3_RESTRUCTURE_MODEL", "gemini-3.5-flash-lite")
         analysis_response = model_response('{"test": "response"}')
-        restructure_response = Mock(parsed={"test": "response", "is_convertible": True})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
 
         asyncio.run(
@@ -804,7 +1100,7 @@ class TestStage3:
     def test_stage_3_executor_thinking_on_2_5(self, mock_gemini_client, monkeypatch):
         monkeypatch.setenv("STAGE3_RESTRUCTURE_MODEL", "gemini-2.5-flash")
         analysis_response = model_response('{"test": "response"}')
-        restructure_response = Mock(parsed={"test": "response", "is_convertible": True})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
 
         self._run_executor(mock_gemini_client)
@@ -814,11 +1110,43 @@ class TestStage3:
         assert first_call["config"].thinking_config.include_thoughts is True
         assert second_call["config"].thinking_config.thinking_budget == 0
 
+    def test_stage_3_executor_fills_text_for_a_slim_answer(self, mock_gemini_client):
+        answer = model_response(json.dumps(stage3_answer(slim=True)))
+        mock_gemini_client.aio.models.generate_content.side_effect = [answer]
+
+        response = self._run_executor(mock_gemini_client)["response"]
+
+        assert response["transcription"] == "antes principal después"
+        assert response["translation"] == "before main after"
+        assert response["emotional_tone"] is None
+        assert mock_gemini_client.aio.models.generate_content.await_count == 1  # no restructure call
+
+    def test_stage_3_executor_keeps_the_text_of_an_old_shape_answer(self, mock_gemini_client):
+        mock_gemini_client.aio.models.generate_content.side_effect = [model_response(json.dumps(stage3_answer()))]
+
+        response = self._run_executor(mock_gemini_client)["response"]
+
+        assert response["transcription"] == "model transcription"
+        assert response["translation"] == "model translation"
+        assert response["emotional_tone"] == []
+
+    def test_stage_3_executor_fills_text_after_a_restructure_call(self, mock_gemini_client):
+        restructured = stage3_answer(slim=True) | {"is_convertible": True}
+        mock_gemini_client.aio.models.generate_content.side_effect = [
+            model_response("not json"),
+            Mock(usage_metadata=None, parsed=restructured),
+        ]
+
+        response = self._run_executor(mock_gemini_client)["response"]
+
+        assert response["transcription"] == "antes principal después"
+        assert "emotional_tone" not in response
+
     def test_stage_3_executor_collects_thoughts(self, mock_gemini_client):
         thought_part = text_part("thinking...", thought=True)
         answer_part = text_part('{"test": "response"}')
         analysis_response = model_response('{"test": "response"}', parts=[thought_part, answer_part])
-        restructure_response = Mock(parsed={"test": "response", "is_convertible": True})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
 
         result = self._run_executor(mock_gemini_client)
@@ -830,15 +1158,66 @@ class TestStage3:
         analysis_response.usage_metadata = GenerateContentResponseUsageMetadata(
             prompt_token_count=40_000, cached_content_token_count=32_000, candidates_token_count=900
         )
-        restructure_response = Mock(parsed={"test": "response", "is_convertible": True})
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
         mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
 
         result = self._run_executor(mock_gemini_client)
 
         token_usage = json.loads(result["grounding_metadata"])["token_usage"]
-        assert token_usage == result["usage"]
+        assert {field: token_usage[field] for field in USAGE_FIELDS} == result["usage"]
         assert token_usage["cached_content_token_count"] == 32_000
         assert token_usage["prompt_token_count"] == 40_000
+
+    def test_stage_3_executor_stores_the_flex_hold_record_outside_the_counters(self, mock_gemini_client):
+        restructure_response = Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True})
+        mock_gemini_client.aio.models.generate_content.side_effect = [
+            model_response('{"test": "response"}'),
+            restructure_response,
+        ]
+        hold = executors.HoldState(arm=True, age_h=13.24, capped=False, wait=True)
+
+        result = self._run_executor(mock_gemini_client, hold=hold)
+
+        token_usage = json.loads(result["grounding_metadata"])["token_usage"]
+        assert token_usage["hold"] == {"arm": True, "age_h": 13.2, "capped": False}
+        assert "hold" not in result["usage"]
+
+    def test_stage_3_executor_stores_restructure_tokens_apart_from_the_analysis_sums(self, mock_gemini_client):
+        analysis_response = model_response('{"test": "response"}')
+        analysis_response.usage_metadata = GenerateContentResponseUsageMetadata(prompt_token_count=40_000)
+        restructure_response = Mock(
+            usage_metadata=GenerateContentResponseUsageMetadata(prompt_token_count=1_200, candidates_token_count=300),
+            parsed={"test": "response", "is_convertible": True},
+        )
+        mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
+
+        result = self._run_executor(mock_gemini_client)
+
+        token_usage = json.loads(result["grounding_metadata"])["token_usage"]
+        assert token_usage["prompt_token_count"] == 40_000
+        assert token_usage["restructure"]["prompt_token_count"] == 1_200
+        assert token_usage["restructure"]["candidates_token_count"] == 300
+        assert token_usage["restructure"]["model"] == stage3_restructure_model()
+        assert set(result["usage"]) == set(USAGE_FIELDS)
+
+    def test_stage_3_executor_prints_the_tokens_of_a_failed_attempt(self, mock_gemini_client, capsys):
+        analysis_response = model_response('{"test": "response"}')
+        analysis_response.usage_metadata = GenerateContentResponseUsageMetadata(prompt_token_count=40_000)
+        restructure_response = Mock(usage_metadata=None, parsed={"is_convertible": False})
+        mock_gemini_client.aio.models.generate_content.side_effect = [analysis_response, restructure_response]
+
+        with pytest.raises(ValueError, match="could not be converted"):
+            self._run_executor(mock_gemini_client)
+
+        assert 'Stage 3 attempt failed; tokens used: {"prompt_token_count": 40000' in capsys.readouterr().out
+
+    def test_stage_3_executor_prints_no_tokens_when_the_first_call_fails(self, mock_gemini_client, capsys):
+        mock_gemini_client.aio.models.generate_content.side_effect = RuntimeError("boom")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            self._run_executor(mock_gemini_client)
+
+        assert "Stage 3 attempt failed" not in capsys.readouterr().out
 
     @pytest.mark.parametrize(
         "prefetched_sources, overall",
@@ -872,7 +1251,7 @@ class TestStage3:
         }
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response('{"test": "response"}'),
-            Mock(parsed=verdict),
+            Mock(usage_metadata=None, parsed=verdict),
         ]
 
         result = self._run_executor(mock_gemini_client, prefetched_sources=prefetched_sources)
@@ -882,7 +1261,7 @@ class TestStage3:
     def test_stage_3_executor_records_the_prefetched_source_count(self, mock_gemini_client):
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response('{"test": "response"}'),
-            Mock(parsed={"test": "response", "is_convertible": True}),
+            Mock(usage_metadata=None, parsed={"test": "response", "is_convertible": True}),
         ]
         sources = [
             {"title": "AP", "url": "https://apnews.com/article/x", "excerpts": ["..."]},
@@ -896,7 +1275,7 @@ class TestStage3:
     def test_stage_3_executor_keeps_result_when_delete_fails(self, mock_gemini_client):
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response('{"x": 1}'),
-            Mock(parsed={"is_convertible": True}),
+            Mock(usage_metadata=None, parsed={"is_convertible": True}),
         ]
         mock_gemini_client.files.delete.side_effect = httpx.ReadTimeout("stalled")
 
@@ -911,7 +1290,7 @@ class TestStage3:
         mock_gemini_client.files.upload.return_value = processing
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response('{"x": 1}'),
-            Mock(parsed={"is_convertible": True}),
+            Mock(usage_metadata=None, parsed={"is_convertible": True}),
         ]
 
         with patch("processing_pipeline.stage_3.executors.asyncio.sleep", new=AsyncMock()) as mock_sleep:
@@ -933,7 +1312,7 @@ class TestStage3:
     def test_stage_3_executor_not_convertible(self, mock_gemini_client):
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response("prose"),
-            Mock(parsed={"is_convertible": False}),
+            Mock(usage_metadata=None, parsed={"is_convertible": False}),
         ]
 
         with pytest.raises(ValueError, match="could not be converted"):
@@ -968,6 +1347,7 @@ class TestStage3:
             local_file="path.mp3",
             skip_review=True,
             prompt_version=PROMPT_VERSION,
+            hold=None,
         )
         mock_flow_deps["remove"].assert_called_once_with("path.mp3")
 
@@ -1004,8 +1384,57 @@ class TestStage3:
 
         # Short sleep after processing a snippet, long sleep when the queue is empty
         assert sleep_calls == [2, 60]
-        assert mock_supabase_client.get_a_new_snippet_and_reserve_it.call_args_list == [call(None), call(None)]
+        no_hold = call(None, flex_hold=None, gate_closed=False)
+        assert mock_supabase_client.get_a_new_snippet_and_reserve_it.call_args_list == [no_hold, no_hold]
         mock_flow_deps["process"].assert_awaited_once()
+
+    @pytest.fixture
+    def flex_hold_half(self, monkeypatch):
+        monkeypatch.setenv("STAGE3_SERVICE_TIER", "flex")
+        monkeypatch.setenv("STAGE3_FLEX_HOLD", "half")
+        monkeypatch.setattr(executors, "FLEX_GATE", executors.FlexGate())
+        monkeypatch.setattr(executors, "FLEX_BREAKER", executors.FlexBreaker())
+
+    def test_in_depth_analysis_claims_with_its_gate_closed_after_a_refusal(
+        self, mock_supabase_client, mock_s3_client, sample_snippet, mock_flow_deps, flex_hold_half
+    ):
+        waiting = sample_snippet | aired(3)
+        mock_supabase_client.get_a_new_snippet_and_reserve_it.side_effect = [waiting, None]
+        mock_flow_deps["process"].side_effect = lambda **kwargs: executors.FLEX_GATE.close()  # as the executor does
+
+        async def fake_sleep(seconds):
+            if seconds == 60:
+                raise StopLoop()
+
+        with patch("processing_pipeline.stage_3.flows.asyncio.sleep", new=fake_sleep), pytest.raises(StopLoop):
+            asyncio.run(in_depth_analysis(snippet_ids=None, skip_review=True, repeat=True))
+
+        assert mock_supabase_client.get_a_new_snippet_and_reserve_it.call_args_list == [
+            call(None, flex_hold=HALF, gate_closed=False),
+            call(None, flex_hold=HALF, gate_closed=True),
+        ]
+        hold = mock_flow_deps["process"].await_args.kwargs["hold"]
+        assert (hold.arm, hold.capped, hold.wait) == (True, False, True)
+
+    def test_in_depth_analysis_runs_a_clip_past_the_cap_as_today(
+        self, mock_supabase_client, mock_s3_client, sample_snippet, mock_flow_deps, flex_hold_half, capsys
+    ):
+        mock_supabase_client.get_a_new_snippet_and_reserve_it.return_value = sample_snippet | aired(17)
+
+        asyncio.run(in_depth_analysis(snippet_ids=None, skip_review=True, repeat=False))
+
+        hold = mock_flow_deps["process"].await_args.kwargs["hold"]
+        assert (hold.arm, hold.capped, hold.wait) == (True, True, False)
+        assert f"Hold cap passed: {EVEN_ID} 17.0 h" in capsys.readouterr().out
+
+    def test_in_depth_analysis_by_id_never_holds(
+        self, mock_supabase_client, mock_s3_client, sample_snippet, mock_flow_deps, flex_hold_half
+    ):
+        mock_supabase_client.get_snippet_by_id.return_value = sample_snippet | aired(3)
+
+        asyncio.run(in_depth_analysis(snippet_ids=[EVEN_ID], skip_review=True, repeat=False))
+
+        assert "hold" not in mock_flow_deps["process"].await_args.kwargs
 
     @pytest.fixture
     def mock_dedup(self):
@@ -1127,3 +1556,39 @@ class TestStage3:
         self.run_reset_hook({"snippet_ids": ["test-id"], "skip_review": False, "repeat": False}, Cancelling())
 
         mock_supabase_client.set_snippet_status.assert_not_called()
+
+
+def test_stage_3_output_accepts_the_old_and_the_slim_shape():
+    assert Stage3Output.model_validate(stage3_answer()).transcription == "model transcription"
+    slim = Stage3Output.model_validate(stage3_answer(slim=True)).model_dump()
+    assert {field: slim[field] for field in SLIM_FIELDS} == dict.fromkeys(SLIM_FIELDS)
+
+
+@pytest.mark.parametrize("blank", [None, "", "  \n"])
+def test_fill_text_from_context_replaces_blank_text(blank):
+    output = stage3_answer() | {"transcription": blank, "translation": blank}
+
+    assert fill_text_from_context(output) is output
+    assert (output["transcription"], output["translation"]) == ("antes principal después", "before main after")
+
+
+def test_fill_text_from_context_skips_empty_parts():
+    output = stage3_answer(slim=True)
+    output["context"] |= {"before": "", "before_en": None, "after": "  ", "after_en": 7}
+
+    fill_text_from_context(output)
+
+    assert (output["transcription"], output["translation"]) == ("principal", "main")
+
+
+def test_fill_text_from_context_with_an_empty_context_gives_empty_strings():
+    output = {"context": dict.fromkeys(("before", "before_en", "main", "main_en", "after", "after_en"), "")}
+
+    fill_text_from_context(output)
+
+    assert (output["transcription"], output["translation"]) == ("", "")
+
+
+@pytest.mark.parametrize("output", [{"test": "response"}, {"context": "Test context"}, {"context": None}])
+def test_fill_text_from_context_without_context_parts_changes_nothing(output):
+    assert fill_text_from_context(dict(output)) == output

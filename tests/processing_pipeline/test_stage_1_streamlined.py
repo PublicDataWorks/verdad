@@ -1,4 +1,5 @@
-"""Streamlined Stage 1: STAGE1_TRANSCRIBE_FIRST, STAGE1_DETECTION_PASSES and STAGE1_ANCHOR_TIMESTAMPS."""
+"""Streamlined Stage 1: STAGE1_TRANSCRIBE_FIRST, STAGE1_DETECTION_PASSES, STAGE1_ANCHOR_TIMESTAMPS and the
+STAGE1_SKIP_SHORT_TRANSCRIPTS gate."""
 
 import glob
 import os
@@ -18,6 +19,7 @@ from processing_pipeline.stage_1 import (
     redo_main_detection,
 )
 from processing_pipeline.stage_1.tasks import (
+    is_short_transcript,
     transcribe_audio_file_with_gemini_transcribe,
     transcribe_audio_file_with_open_models,
 )
@@ -80,13 +82,15 @@ def mock_tasks():
         }
 
 
-def run(supabase_client, gemini_client=None, openai_client=None, local_file="test.mp3", prompts=None):
+def run(
+    supabase_client, gemini_client=None, openai_client=None, local_file="test.mp3", prompts=None, audio_file=AUDIO_FILE
+):
     prompts = prompts or {}
     process_audio_file(
         supabase_client=supabase_client,
         gemini_client=gemini_client or Mock(),
         openai_client=openai_client or Mock(),
-        audio_file=AUDIO_FILE,
+        audio_file=audio_file,
         local_file=local_file,
         initial_transcription_prompt_version={**PROMPT_VERSION, "id": "pv-it"},
         initial_detection_prompt_version={**PROMPT_VERSION, "id": "pv-id", **prompts.get("initial", {})},
@@ -118,6 +122,7 @@ class TestTranscribeFirstTwoPasses:
             words=WORDS,
         )
         supabase.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription=TRANSCRIPT.text,
             initial_detection_result={"flagged_snippets": [{"transcription": "maybe"}]},
@@ -141,6 +146,7 @@ class TestTranscribeFirstTwoPasses:
 
         mock_tasks["detect"].assert_not_called()
         supabase.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
             audio_file_id=1,
             initial_transcription=TRANSCRIPT.text,
             initial_detection_result={"flagged_snippets": []},
@@ -228,6 +234,111 @@ class TestOpenModels:
         assert len(gpu_threads) == 3
         assert len(set(gpu_threads)) == 1
         assert gpu_threads[0].startswith("gpu")
+
+
+FULL_FILE_BYTES = 14_400_757  # 30 min at 64 kbps
+
+
+class TestSkipShortTranscripts:
+    """STAGE1_SKIP_SHORT_TRANSCRIPTS (VER-495): no detection on a recording with almost no speech."""
+
+    @pytest.fixture
+    def open_models(self, monkeypatch):
+        monkeypatch.setenv("STAGE1_TRANSCRIPTION_METHOD", "open_model")
+        monkeypatch.setenv("STAGE1_TRANSCRIBE_FIRST", "true")
+        monkeypatch.setenv("STAGE1_DETECTION_PASSES", "one")
+        with patch(f"{TASKS}.transcribe_audio_file_with_open_models") as open_models:
+            yield open_models
+
+    @pytest.fixture
+    def skip_on(self, monkeypatch, open_models):
+        monkeypatch.setenv("STAGE1_SKIP_SHORT_TRANSCRIPTS", "true")
+        return open_models
+
+    def _run(self, open_models, chars, file_size=FULL_FILE_BYTES):
+        text = "a" * chars
+        open_models.return_value = TranscribeResult(
+            **{**TRANSCRIPT.__dict__, "text": text, "model": "faster-whisper-large-v3"}
+        )
+        supabase = Mock()
+        run(supabase, audio_file=AUDIO_FILE if file_size is None else {**AUDIO_FILE, "file_size": file_size})
+        return supabase, text
+
+    @pytest.mark.parametrize("file_size", [FULL_FILE_BYTES, None])
+    def test_off_by_default_detects_a_short_transcript(self, open_models, mock_tasks, file_size):
+        supabase, _ = self._run(open_models, chars=10, file_size=file_size)
+
+        mock_tasks["detect"].assert_called_once()
+        assert "skipped" not in supabase.insert_stage_1_llm_response.call_args.kwargs["detection_result"]
+
+    def test_short_transcript_is_marked_and_not_detected(self, skip_on, mock_tasks):
+        supabase, text = self._run(skip_on, chars=4_999)
+
+        mock_tasks["kb_context"].assert_not_called()
+        mock_tasks["initial_detection"].assert_not_called()
+        mock_tasks["detect"].assert_not_called()
+        supabase.insert_stage_1_llm_response.assert_called_once_with(
+            id=ANY,
+            audio_file_id=1,
+            initial_transcription=text,
+            initial_detection_result=None,
+            transcriptor="faster-whisper-large-v3",
+            timestamped_transcription={
+                "timestamped_transcription": TRANSCRIPT.timestamped_transcription,
+                "words": WORDS,
+            },
+            detection_result={
+                "flagged_snippets": [],
+                "skipped": {
+                    "reason": "short_transcript",
+                    "transcript_chars": 4_999,
+                    "file_size": FULL_FILE_BYTES,
+                    "duration_s": 80.0,
+                },
+            },
+            status="Processed",
+            detection_prompt_version_id=None,
+            transcription_prompt_version_id=None,
+        )
+        supabase.set_audio_file_status.assert_called_once_with(1, ProcessingStatus.PROCESSED, None)
+
+    def test_two_passes_skip_initial_detection_too(self, skip_on, mock_tasks, monkeypatch):
+        monkeypatch.setenv("STAGE1_DETECTION_PASSES", "two")
+
+        supabase, _ = self._run(skip_on, chars=4_999)
+
+        mock_tasks["kb_context"].assert_not_called()
+        mock_tasks["initial_detection"].assert_not_called()
+        mock_tasks["detect"].assert_not_called()
+        assert supabase.insert_stage_1_llm_response.call_args.kwargs["detection_result"]["skipped"]
+
+    @pytest.mark.parametrize("chars, file_size", [(5_000, FULL_FILE_BYTES), (10, None)])
+    def test_long_transcript_or_unknown_size_is_detected(self, skip_on, mock_tasks, chars, file_size):
+        supabase, _ = self._run(skip_on, chars=chars, file_size=file_size)
+
+        mock_tasks["kb_context"].assert_called_once()
+        mock_tasks["detect"].assert_called_once()
+        assert "skipped" not in supabase.insert_stage_1_llm_response.call_args.kwargs["detection_result"]
+
+    @pytest.mark.parametrize(
+        "chars, file_size, short",
+        [
+            (4_999, FULL_FILE_BYTES, True),
+            (5_000, FULL_FILE_BYTES, False),
+            (2_499, 7_200_000, True),
+            (2_500, 7_200_000, False),
+            (4_000, 11_521_989, True),  # scales to 4,999.4
+            (4_000, 11_521_528, False),  # scales to 4,999.6
+            (0, FULL_FILE_BYTES, True),
+            (5_000, 99_999, True),  # tiny file, whatever it holds
+            (5_000, 100_000, False),  # at the size floor the scaled chars decide
+            (1_500, 420_000, False),  # short recording with dense speech
+            (10, None, False),  # no usable size: detect
+            (10, 0, False),
+        ],
+    )
+    def test_rule(self, chars, file_size, short):
+        assert is_short_transcript(chars, file_size) is short
 
 
 def test_transcribe_first_task_needs_a_client():
@@ -340,7 +451,9 @@ class TestEndToEnd:
         }
 
     def _run(self, gemini_client, sample_audio_file, detection_outputs):
-        gemini_client.models.generate_content.side_effect = [Mock(parsed=o) for o in detection_outputs]
+        gemini_client.models.generate_content.side_effect = [
+            Mock(parsed=o, usage_metadata=None) for o in detection_outputs
+        ]
         supabase = Mock()
         with (
             patch(
@@ -414,6 +527,7 @@ class TestEndToEnd:
         gemini_client.models.generate_content.assert_called_once()
         stored = supabase.insert_stage_1_llm_response.call_args.kwargs
         assert stored["initial_detection_result"] is None
+        assert stored["detection_result"]["token_usage"]["attempts"] == 1
         snippet = stored["detection_result"]["flagged_snippets"][0]
         assert (snippet["start_time"], snippet["end_time"]) == ("01:00", "01:20")  # anchoring is off
         assert "llm_start_time" not in snippet
@@ -422,9 +536,10 @@ class TestEndToEnd:
 class TestAnchoringInDetection:
     def _detect(self, words, start="01:00", end="01:20"):
         with patch(f"{TASKS}.Stage1Executor") as executor:
-            executor.run.return_value = {
-                "flagged_snippets": [{"start_time": start, "end_time": end, "transcription": CLAIM}]
-            }
+            executor.run.return_value = (
+                {"flagged_snippets": [{"start_time": start, "end_time": end, "transcription": CLAIM}]},
+                {},
+            )
             return disinformation_detection_with_gemini(
                 Mock(), "[01:00] ...", {}, PROMPT_VERSION, GeminiModel.GEMINI_2_5_FLASH, words=words
             )["flagged_snippets"][0]
@@ -467,6 +582,17 @@ class TestFlowStart:
         supabase.assert_not_called()
         boto.assert_not_called()
 
+    def test_skip_short_transcripts_without_open_models_fails_before_any_client(self, env, monkeypatch):
+        monkeypatch.setenv("STAGE1_SKIP_SHORT_TRANSCRIPTS", "true")
+        with (
+            patch("processing_pipeline.stage_1.flows.SupabaseClient") as supabase,
+            patch("boto3.client") as boto,
+            pytest.raises(ValueError, match="STAGE1_SKIP_SHORT_TRANSCRIPTS=true needs"),
+        ):
+            initial_disinformation_detection(audio_file_id=None, limit=1)
+        supabase.assert_not_called()
+        boto.assert_not_called()
+
     def test_open_model_without_gpu_packages_fails_before_claiming_a_file(self, env, monkeypatch):
         monkeypatch.setenv("STAGE1_TRANSCRIPTION_METHOD", "open_model")
         monkeypatch.setenv("STAGE1_TRANSCRIBE_FIRST", "true")
@@ -498,9 +624,10 @@ class TestFlowStart:
             supabase = supabase_cls.return_value
             supabase.get_active_prompt.return_value = PROMPT_VERSION
             supabase.get_stage_1_llm_response_by_id.return_value = response
-            genai.Client.return_value.models.generate_content.return_value.parsed = {
-                "flagged_snippets": [{"start_time": "01:00", "end_time": "01:20", "transcription": CLAIM}]
-            }
+            genai.Client.return_value.models.generate_content.return_value = Mock(
+                parsed={"flagged_snippets": [{"start_time": "01:00", "end_time": "01:20", "transcription": CLAIM}]},
+                usage_metadata=None,
+            )
             redo_main_detection([7])
 
         (_, detection_result), _ = supabase.update_stage_1_llm_response_detection_result.call_args

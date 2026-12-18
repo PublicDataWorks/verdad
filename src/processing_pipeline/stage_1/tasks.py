@@ -7,7 +7,7 @@ import uuid
 
 from google import genai
 from openai import OpenAI
-from prefect.runtime import flow_run
+from prefect.runtime import flow_run, task_run
 
 from processing_pipeline.constants import ProcessingStatus
 from processing_pipeline.model_config import (
@@ -23,6 +23,11 @@ from processing_pipeline.model_config import (
     stage1_transcription_model,
 )
 from processing_pipeline.stage_1.anchor import anchor_flagged_snippets
+from processing_pipeline.stage_1.constants import (
+    SHORT_TRANSCRIPT_FULL_FILE_BYTES,
+    SHORT_TRANSCRIPT_MIN_CHARS,
+    SHORT_TRANSCRIPT_MIN_FILE_BYTES,
+)
 from processing_pipeline.stage_1.executors import (
     GeminiTimestampTranscriptionGenerator,
     Stage1Executor,
@@ -259,14 +264,17 @@ def disinformation_detection_with_gemini(
     if not gemini_client:
         raise ValueError("Gemini client is not provided")
 
-    response = Stage1Executor.run(
+    response, token_usage = Stage1Executor.run(
         gemini_client=gemini_client,
         model_name=model_name,
         timestamped_transcription=timestamped_transcription,
         metadata=metadata,
         prompt_version=prompt_version,
         kb_context=kb_context,
+        # A Prefect retry of this task must not wait on Flex again (run_count is 0 without Prefect).
+        flex=task_run.run_count <= 1,
     )
+    response["token_usage"] = token_usage
     flagged_snippets = response["flagged_snippets"]
 
     # Generate a uuid for each flagged snippet
@@ -279,9 +287,15 @@ def disinformation_detection_with_gemini(
     return response
 
 
+def insert_stage_1_llm_response(supabase_client, **row):
+    # The id is made outside the retried task, so every attempt sends the same row (VER-505)
+    insert_stage_1_llm_response_row(supabase_client, id=str(uuid.uuid4()), **row)
+
+
 @optional_task(log_prints=True, retries=3)
-def insert_stage_1_llm_response(
+def insert_stage_1_llm_response_row(
     supabase_client,
+    id,
     audio_file_id,
     initial_transcription,
     initial_detection_result,
@@ -293,6 +307,7 @@ def insert_stage_1_llm_response(
     transcription_prompt_version_id=None,
 ):
     supabase_client.insert_stage_1_llm_response(
+        id=id,
         audio_file_id=audio_file_id,
         initial_transcription=initial_transcription,
         initial_detection_result=initial_detection_result,
@@ -438,7 +453,22 @@ def process_audio_file(
 
     except Exception as e:
         print(f"Failed to process audio file {local_file}: {e}")
-        set_audio_file_status(supabase_client, audio_file["id"], ProcessingStatus.ERROR, str(e))
+        try:
+            set_audio_file_status(supabase_client, audio_file["id"], ProcessingStatus.ERROR, str(e))
+        except Exception as status_error:
+            # Raising would end the loop; the file stays Processing until the stuck sweep.
+            print(
+                f"Could not mark audio file {audio_file['id']} as Error: {type(status_error).__name__}: {status_error}"
+            )
+
+
+def is_short_transcript(transcript_chars: int, file_size: int | None) -> bool:
+    """STAGE1_SKIP_SHORT_TRANSCRIPTS rule; a recording with no usable ``file_size`` is never short."""
+    if not file_size:
+        return False
+    if file_size < SHORT_TRANSCRIPT_MIN_FILE_BYTES:
+        return True
+    return round(transcript_chars * SHORT_TRANSCRIPT_FULL_FILE_BYTES / file_size) < SHORT_TRANSCRIPT_MIN_CHARS
 
 
 def _process_audio_file_transcribe_first(
@@ -460,6 +490,9 @@ def _process_audio_file_transcribe_first(
     the words are stored only on rows that ran main detection (as today: ``timestamped_transcription`` is None
     when nothing was flagged), which keeps unflagged rows small. ``transcription_prompt_version_id`` is None:
     Transcribe takes no prompt.
+
+    STAGE1_SKIP_SHORT_TRANSCRIPTS=true: a short transcript gets no KB retrieval and no detection. Its row is the
+    exception that stores the [MM:SS] transcript and the words without detection, under ``detection_result.skipped``.
     """
     if stage1_transcription_method() == TranscriptionMethod.OPEN_MODEL:
         transcript = transcribe_audio_file_with_open_models(audio_file=local_file)
@@ -472,6 +505,28 @@ def _process_audio_file_transcribe_first(
             model_name=transcriptor,
         )
     initial_transcription = transcript.text
+
+    if options.skip_short_transcripts and is_short_transcript(len(initial_transcription), audio_file.get("file_size")):
+        skipped = {
+            "reason": "short_transcript",
+            "transcript_chars": len(initial_transcription),
+            "file_size": audio_file["file_size"],
+            "duration_s": transcript.duration_s,
+        }
+        print(f"Short transcript, detection skipped for audio file {audio_file['id']}: {skipped}")
+        insert_stage_1_llm_response(
+            supabase_client=supabase_client,
+            audio_file_id=audio_file["id"],
+            initial_transcription=initial_transcription,
+            initial_detection_result=None,
+            transcriptor=transcriptor,
+            timestamped_transcription=transcript.to_storage(),
+            detection_result={"flagged_snippets": [], "skipped": skipped},
+            status="Processed",
+            detection_prompt_version_id=None,
+            transcription_prompt_version_id=None,
+        )
+        return
 
     kb_context = fetch_kb_context(supabase_client, openai_client, initial_transcription)
 

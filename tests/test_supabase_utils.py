@@ -5,6 +5,7 @@ import pytest
 from postgrest.exceptions import APIError
 from processing_pipeline.supabase_utils import SupabaseClient
 from processing_pipeline.constants import GeminiModel
+from processing_pipeline.model_config import Stage3FlexHold
 
 
 class TestSupabaseClient:
@@ -75,6 +76,19 @@ class TestSupabaseClient:
         supabase_client.get_a_new_snippet_and_reserve_it("run-1")
 
         mock_supabase.rpc.assert_called_once_with("fetch_a_new_snippet_and_reserve_it", {"p_flow_run_id": "run-1"})
+
+    @pytest.mark.parametrize("flow_run_id, run_params", [("run-1", {"p_flow_run_id": "run-1"}), (None, {})])
+    def test_get_a_new_snippet_and_reserve_it_sends_the_flex_hold(
+        self, supabase_client, mock_supabase, flow_run_id, run_params
+    ):
+        flex_hold = Stage3FlexHold(mode="half", max_h=16)
+
+        supabase_client.get_a_new_snippet_and_reserve_it(flow_run_id, flex_hold=flex_hold, gate_closed=True)
+
+        mock_supabase.rpc.assert_called_once_with(
+            "fetch_a_new_snippet_and_reserve_it",
+            run_params | {"p_hold_mode": "half", "p_hold_max_h": 16, "p_gate_closed": True},
+        )
 
     def test_release_flow_run_snippets(self, supabase_client, mock_supabase):
         mock_supabase.rpc.return_value.execute.return_value.data = {"requeued": 2, "errored": 0}
@@ -235,10 +249,11 @@ class TestSupabaseClient:
 
     def test_insert_stage_1_llm_response(self, supabase_client, mock_supabase):
         """Test inserting stage 1 LLM response"""
-        expected_response = [{"id": 1}]
-        mock_supabase.table.return_value.insert.return_value.execute.return_value.data = expected_response
+        expected_response = [{"id": "row-1"}]
+        mock_supabase.table.return_value.upsert.return_value.execute.return_value.data = expected_response
 
         response = supabase_client.insert_stage_1_llm_response(
+            id="row-1",
             audio_file_id=1,
             initial_transcription="Test transcription",
             initial_detection_result={"test": "result"},
@@ -249,8 +264,9 @@ class TestSupabaseClient:
         )
 
         mock_supabase.table.assert_called_once_with("stage_1_llm_responses")
-        mock_supabase.table.return_value.insert.assert_called_once_with(
+        mock_supabase.table.return_value.upsert.assert_called_once_with(
             {
+                "id": "row-1",
                 "audio_file": 1,
                 "initial_transcription": "Test transcription",
                 "initial_detection_result": {"test": "result"},
@@ -260,14 +276,32 @@ class TestSupabaseClient:
                 "status": "New",
                 "detection_prompt_version_id": None,
                 "transcription_prompt_version_id": None,
-            }
+            },
+            on_conflict="id",
+            ignore_duplicates=True,
         )
         assert response == expected_response[0]
+
+    def test_insert_stage_1_llm_response_of_a_row_that_already_exists_returns_none(self, supabase_client, mock_supabase):
+        mock_supabase.table.return_value.upsert.return_value.execute.return_value.data = []
+
+        response = supabase_client.insert_stage_1_llm_response(
+            id="row-1",
+            audio_file_id=1,
+            initial_transcription="Test transcription",
+            initial_detection_result=None,
+            transcriptor="gemini-1206",
+            timestamped_transcription=None,
+            detection_result=None,
+            status="Processed",
+        )
+
+        assert response is None
 
     def test_insert_snippet(self, supabase_client, mock_supabase):
         """Test inserting snippet"""
         expected_response = [{"id": "test-id"}]
-        mock_supabase.table.return_value.insert.return_value.execute.return_value.data = expected_response
+        mock_supabase.table.return_value.upsert.return_value.execute.return_value.data = expected_response
 
         response = supabase_client.insert_snippet(
             uuid="test-id",
@@ -282,7 +316,21 @@ class TestSupabaseClient:
         )
 
         mock_supabase.table.assert_called_once_with("snippets")
-        mock_supabase.table.return_value.insert.assert_called_once()
+        mock_supabase.table.return_value.upsert.assert_called_once_with(
+            {
+                "id": "test-id",
+                "audio_file": 1,
+                "stage_1_llm_response": 1,
+                "file_path": "test/path.mp3",
+                "file_size": 1000,
+                "recorded_at": "2024-01-01T00:00:00",
+                "duration": "00:01:00",
+                "start_time": "00:00:00",
+                "end_time": "00:01:00",
+            },
+            on_conflict="id",
+            ignore_duplicates=True,
+        )
         assert response == expected_response
 
     def test_ensure_time_format(self, supabase_client):
@@ -964,6 +1012,15 @@ class TestReserveWorkTransientErrors:
         supabase_client.client.rpc.return_value.execute.side_effect = error
 
         assert supabase_client.get_a_new_snippet_and_reserve_it() is None
+
+    @pytest.mark.parametrize("status", ["521", "523", "525", "526", "530"])
+    def test_cloudflare_origin_unreachable_reads_as_no_work(self, supabase_client, status):
+        # postgrest 2.34 reports the gateway status as a string code.
+        supabase_client.client.rpc.return_value.execute.side_effect = APIError(
+            {"code": status, "message": f"Request failed with status {status}"}
+        )
+
+        assert supabase_client.get_a_ready_for_review_snippet_and_reserve_it() is None
 
     @pytest.mark.parametrize(
         "error",
