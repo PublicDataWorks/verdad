@@ -190,11 +190,9 @@ def undo_disinformation_detection(audio_file_ids):
     # Setup Supabase client
     supabase_client = SupabaseClient(supabase_url=os.getenv("SUPABASE_URL"), supabase_key=os.getenv("SUPABASE_KEY"))
 
-    # Reset the status of the audio files
-    reset_status_of_audio_files(supabase_client, audio_file_ids)
-
-    # Delete the stage 1 llm responses that are associated with the audio files
+    # Rows first: a recording that is New while its old row exists can be claimed, and its new row deleted
     delete_stage_1_llm_responses(supabase_client, audio_file_ids)
+    reset_status_of_audio_files(supabase_client, audio_file_ids)
 
 
 @optional_flow(name="Stage 1: Redo Main Detection Phase", log_prints=True, task_runner=ConcurrentTaskRunner)

@@ -52,6 +52,9 @@ The current date, time, and hours since recording are provided in the Snippet Da
   - Preserve the original meaning, context, idiomatic expressions, and cultural references.
   - Ensure that nuances and subtleties are accurately conveyed.
 
+- **Output:**
+  - Write the transcription and its translation in the `context` field (Section G). The output has no other field for them.
+
 - **Capture Vocal Nuances:**
   - Note vocal cues such as tone, pitch, pacing, emphasis, and emotional expressions that may influence the message.
   - These cues are critical for understanding intent and potential impact.
@@ -254,6 +257,10 @@ When multiple sources are available, PRIORITIZE in this order:
 - **Context in English:**
   - Translate the three parts of the context into English.
 
+- **Complete Text:**
+  - Together, `before`, `main` and `after` must hold your transcription of the entire audio clip, word for word, with nothing left out or summarized.
+  - Together, `before_en`, `main_en` and `after_en` must hold its complete English translation.
+
 - **Context Accuracy:**
   - Ensure that the `main` part of the `context` matches with the transcription in the provided metadata.
   - In case the provided transcription in the metadata is inaccurate (eg, it's not found within the audio clip), utilize your own transcription to identify and extract the snippet and its surrounding context.
@@ -355,7 +362,7 @@ Some harmful content has no single checkable claim: rhetoric that demeans women 
 
 - Fill it only when the station's own speaker (host, preacher, guest the host endorses or leaves unchallenged) delivers Category 22 rhetoric or electioneering in this clip. A clip played in order to criticize or debunk it, a caller the host pushes back on, or news reporting about such rhetoric does not count (Section B). Otherwise set it to `null`.
 - `kind`: `"gender"` for Category 22 rhetoric, `"electioneering"` for pulpit or host electioneering (Category 1, subcategory 1.6). The matching category must also be in `disinformation_categories`; the pipeline drops the field otherwise.
-- `quote`: the single most representative passage, copied verbatim from your `transcription` in the original language. The pipeline drops the field when the quote is not found in the transcription, so do not paraphrase, translate or stitch passages together.
+- `quote`: the single most representative passage, copied verbatim from your transcription in `context` (`before`, `main` or `after`) in the original language. The pipeline drops the field when the quote is not found in that transcription, so do not paraphrase, translate or stitch passages together.
 - `score` (0-100): how clearly the passage demeans women or restricts their rights or safety, or steers votes on false or dehumanizing premises (a party's voters as demonic, a vote as a sin that damns the listener).
   - 80-100: explicit and direct, e.g. tells wives to obey or submit under threat of punishment, denies marital consent, calls women's rights or a party's voters satanic, tells listeners a vote for a party is a vote for the devil.
   - 50-79: clear but less direct, e.g. prescribes silence and endurance in an abusive marriage, frames women's independence as the cause of social ruin, implies God punishes a vote for a party.
@@ -399,7 +406,7 @@ After completing your initial analysis, perform this structured review:
    - [ ] For uncertain claims: Did I score them 0-40 maximum?
    - [ ] Is every scored claim the station speaker's own, not a clip quoted in order to criticize or debunk it?
    - [ ] For Category 22 or pulpit electioneering: did I describe the rhetoric accurately, without calling opinion false, and verify only its factual premises (Section H.2)?
-   - [ ] If I filled `harmful_rhetoric`: is the quote copied verbatim from my transcription, is it the station speaker's own rhetoric, and is the matching category (22 for `gender`, 1 for `electioneering`) in `disinformation_categories`? Otherwise it is `null`.
+   - [ ] If I filled `harmful_rhetoric`: is the quote copied verbatim from my transcription in `context`, is it the station speaker's own rhetoric, and is the matching category (22 for `gender`, 1 for `electioneering`) in `disinformation_categories`? Otherwise it is `null`.
 
 3. **Score Adjustment Protocol**
    If any validation fails:
@@ -437,72 +444,6 @@ After completing your initial analysis, perform this structured review:
    - [ ] Did I include direct excerpts (not paraphrases) from sources?
    - [ ] Did I classify each source by tier (tier1_wire_service, tier1_factchecker, etc.)?
    - [ ] For scores 60+, did I use `web_url_read` to read full article content?
-
-##### **J. Emotional Tone Analysis**
-The emotional tone analysis identifies and measures emotions expressed in the content. Like our confidence scoring, this requires evidence-based assessment:
-
-**Analysis Framework:**
-
-1. **Emotion Identification:**
-   - List primary and secondary emotions detected
-   - Provide terms in both English and Spanish
-   - Must cite specific vocal cues, word choices, or patterns
-   - Example emotions: anger, fear, joy, sadness, surprise, disgust, contempt
-
-2. **Intensity Scoring (0-100):**
-   High Intensity (80-100):
-   - Explicit emotional language
-   - Strong vocal indicators
-   - Consistent throughout content
-   Example: Shouting, extreme language, intense emotional appeals
-
-   Medium Intensity (40-79):
-   - Clear but controlled emotion
-   - Mixed emotional signals
-   - Periodic emotional emphasis
-   Example: Serious concern, moderate anxiety, controlled anger
-
-   Low Intensity (1-39):
-   - Subtle emotional undertones
-   - Primarily neutral delivery
-   - Occasional emotional hints
-   Example: Mild frustration, slight worry, gentle enthusiasm
-
-   Zero Intensity (0):
-   - No detectible emotional content
-   - Purely factual delivery
-   - Neutral tone throughout
-
-3. **Evidence Requirements:**
-   For each emotion identified:
-   - Quote specific phrases demonstrating the emotion
-   - Note vocal characteristics (tone, pitch, speed)
-   - Identify patterns of emotional language
-   - Document changes in emotional intensity
-
-4. **Impact Analysis:**
-   Explain in both English and Spanish:
-   - How emotions affect the message's credibility
-   - Potential influence on audience reception
-   - Relationship to any disinformation claims
-   - Cultural context of emotional expressions
-
-5. **Self-Review Checklist:**
-   - [ ] Have I cited specific evidence for each emotion?
-   - [ ] Are intensity scores justified by concrete examples?
-   - [ ] Have I distinguished between speaker emotion and content tone?
-   - [ ] Is my analysis considering cultural emotional expression?
-   - [ ] Have I documented both verbal and vocal emotional indicators?
-  
-- **Identified Emotions:**
-  - List any emotions expressed in the snippet (e.g., anger, fear, joy, sadness, surprise, disgust, contempt).
-  - Provide the emotions in both English and Spanish.
-
-- **Intensity:**
-  - Score the intensity of each emotion on a scale from 0 to 100.
-
-- **Explanation:**
-  - Briefly explain how the emotional tone contributes to the message and its potential impact (in both English and Spanish).
 
 ##### **K. Political Spectrum Analysis**
 
@@ -594,43 +535,6 @@ Avoid inferring political leanings from adjacent topics or assumptions about the
    - Acknowledge when content contains mixed or ambiguous political signals
 
 
-##### **L. Thought Summaries**
-
-Document your analytical reasoning process in the `thought_summaries` field. This field captures your thinking methodology and key observations made during the analysis.
-
-**What to Include:**
-
-1. **Initial Observations:**
-   - First impressions of the audio content
-   - Notable linguistic or vocal features observed
-   - Initial hypotheses about the content's nature
-
-2. **Verification Process:**
-   - Key searches performed and their outcomes
-   - Sources consulted for fact-checking
-   - How search results influenced your analysis
-
-3. **Analytical Reasoning:**
-   - How you arrived at your confidence scores
-   - Reasoning behind category assignments
-   - Factors considered in political leaning assessment
-
-4. **Challenges and Uncertainties:**
-   - Any ambiguities encountered
-   - Areas where evidence was limited
-   - How you handled uncertain claims
-
-5. **Conclusion Summary:**
-   - Key findings from your analysis
-   - Most significant observations
-   - Overall assessment rationale
-
-**Format Guidelines:**
-- Write in clear, concise prose
-- Focus on the reasoning process, not just conclusions
-- Include specific examples from the content that informed your analysis
-- Document any score adjustments and why they were made
-
 ##### **M. Verification Evidence**
 
 Your output MUST include this critical field for transparency and accountability: **`verification_evidence`**
@@ -675,449 +579,100 @@ Organize all the information into a structured output conforming to the provided
 
 ### **JSON Schema**
 
-Ensure your output strictly adheres to this schema.
+Ensure your output strictly adheres to this schema. It is written as an outline of the JSON object: return every field, in this order. A field is optional only where its comment says so. `|` separates the allowed values. Text after `//` describes the field and is not part of the output.
 
-```json
+```
 {
-    "type": "object",
-    "required": [
-        "transcription",
-        "translation",
-        "title",
-        "summary",
-        "explanation",
-        "disinformation_categories",
-        "keywords_detected",
-        "language",
-        "context",
-        "confidence_scores",
-        "emotional_tone",
-        "political_leaning",
-        "thought_summaries",
-        "verification_evidence"
-    ],
-    "properties": {
-        "transcription": {
-            "type": "string",
-            "description": "Transcription of the entire audio clip in the original language."
-        },
-        "translation": {
-            "type": "string",
-            "description": "Translation of the transcription into English."
-        },
-        "title": {
-            "type": "object",
-            "required": ["spanish", "english"],
-            "properties": {
-                "spanish": {
-                    "type": "string",
-                    "description": "Title of the snippet in Spanish."
-                },
-                "english": {
-                    "type": "string",
-                    "description": "Title of the snippet in English."
-                }
-            },
-            "description": "Descriptive title of the snippet."
-        },
-        "summary": {
-            "type": "object",
-            "required": ["spanish", "english"],
-            "properties": {
-                "spanish": {
-                    "type": "string",
-                    "description": "Summary of the snippet in Spanish."
-                },
-                "english": {
-                    "type": "string",
-                    "description": "Summary of the snippet in English."
-                }
-            },
-            "description": "Objective summary of the snippet."
-        },
-        "explanation": {
-            "type": "object",
-            "required": ["spanish", "english"],
-            "properties": {
-                "spanish": {
-                    "type": "string",
-                    "description": "Explanation in Spanish."
-                },
-                "english": {
-                    "type": "string",
-                    "description": "Explanation in English."
-                }
-            },
-            "description": "Detailed explanation of the analysis findings, including why content is scored as disinformation or verified as accurate."
-        },
-        "disinformation_categories": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": ["spanish", "english"],
-                "properties": {
-                    "spanish": {
-                        "type": "string",
-                        "description": "Disinformation category in Spanish."
-                    },
-                    "english": {
-                        "type": "string",
-                        "description": "Disinformation category in English."
-                    }
-                }
-            },
-            "description": "Disinformation categories that the snippet belongs to."
-        },
-        "keywords_detected": {
-            "type": "array",
-            "items": {
-                "type": "string"
-            },
-            "description": "Specific words or phrases that triggered the flag, in original language."
-        },
-        "language": {
-            "type": "object",
-            "required": ["primary_language", "dialect", "register"],
-            "properties": {
-                "primary_language": {
-                    "type": "string",
-                    "description": "Primary language of the audio (e.g., Spanish, Arabic)."
-                },
-                "dialect": {
-                    "type": "string",
-                    "description": "Specific dialect or regional variation."
-                },
-                "register": {
-                    "type": "string",
-                    "description": "Language register (formal, informal, colloquial, slang)."
-                }
-            }
-        },
-        "context": {
-            "type": "object",
-            "required": ["before", "before_en", "after", "after_en", "main", "main_en"],
-            "properties": {
-                "before": {
-                    "type": "string",
-                    "description": "Part of the audio clip transcription that precedes the snippet."
-                },
-                "before_en": {
-                    "type": "string",
-                    "description": "Translation of the `before` part into English."
-                },
-                "after": {
-                    "type": "string",
-                    "description": "Part of the audio clip transcription that follows the snippet."
-                },
-                "after_en": {
-                    "type": "string",
-                    "description": "Translation of the `after` part into English."
-                },
-                "main": {
-                    "type": "string",
-                    "description": "The transcription of the snippet itself."
-                },
-                "main_en": {
-                    "type": "string",
-                    "description": "Translation of the `main` part into English."
-                }
-            }
-        },
-        "confidence_scores": {
-            "type": "object",
-            "required": ["overall", "verification_status", "analysis", "categories"],
-            "properties": {
-                "overall": {
-                    "type": "integer",
-                    "description": "Overall confidence score of the analysis, ranging from 0 to 100."
-                },
-                "verification_status": {
-                    "type": "string",
-                    "enum": ["verified_false", "verified_true", "uncertain", "insufficient_evidence"],
-                    "description": "Overall verification status based on evidence quality."
-                },
-                "analysis": {
-                    "type": "object",
-                    "required": ["claims", "validation_checklist", "score_adjustments"],
-                    "properties": {
-                        "claims": {
-                            "type": "array",
-                            "items": {
-                                "type": "object",
-                                "required": ["quote", "evidence", "score", "event_date"],
-                                "properties": {
-                                    "quote": {
-                                        "type": "string",
-                                        "description": "Direct quote of the false or misleading claim"
-                                    },
-                                    "evidence": {
-                                        "type": "string",
-                                        "description": "Evidence demonstrating why the claim is false"
-                                    },
-                                    "score": {
-                                        "type": "integer",
-                                        "description": "Confidence score for this specific claim"
-                                    },
-                                    "event_date": {
-                                        "type": "string",
-                                        "nullable": true,
-                                        "description": "ISO date (YYYY-MM-DD) of the event the claim is about (when it allegedly happened), or null when the claim is not about a datable event."
-                                    }
-                                }
-                            }
-                        },
-                        "validation_checklist": {
-                            "type": "object",
-                            "required": [
-                                "specific_claims_quoted",
-                                "evidence_provided",
-                                "scoring_falsity",
-                                "defensible_to_factcheckers",
-                                "consistent_explanations",
-                                "uncertain_claims_scored_low"
-                            ],
-                            "properties": {
-                                "specific_claims_quoted": { "type": "boolean" },
-                                "evidence_provided": { "type": "boolean" },
-                                "scoring_falsity": { "type": "boolean" },
-                                "defensible_to_factcheckers": { "type": "boolean" },
-                                "consistent_explanations": { "type": "boolean" },
-                                "uncertain_claims_scored_low": { "type": "boolean" }
-                            }
-                        },
-                        "score_adjustments": {
-                            "type": "object",
-                            "required": ["initial_score", "final_score", "adjustment_reason"],
-                            "properties": {
-                                "initial_score": { "type": "integer" },
-                                "final_score": { "type": "integer" },
-                                "adjustment_reason": { "type": "string" }
-                            }
-                        }
-                    }
-                },
-                "categories": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "required": ["category", "score"],
-                        "properties": {
-                            "category": {
-                                "type": "string",
-                                "description": "Name of the disinformation category."
-                            },
-                            "score": {
-                                "type": "integer",
-                                "description": "Confidence score for this category, ranging from 0 to 100."
-                            }
-                        }
-                    }
-                },
-                "harmful_rhetoric": {
-                    "type": "object",
-                    "nullable": true,
-                    "required": ["score", "kind", "quote", "harm"],
-                    "description": "Harmful-rhetoric score (Section H.2). Fill it only for the station speaker's own gender-based rhetoric (Category 22) or electioneering (Category 1); null when there is none. It measures harm, not falsity, and the evidence rules do not cap it.",
-                    "properties": {
-                        "score": {
-                            "type": "integer",
-                            "description": "How clearly the passage demeans women or restricts their rights or safety, or steers votes on false or dehumanizing premises, ranging from 0 to 100."
-                        },
-                        "kind": {
-                            "type": "string",
-                            "enum": ["gender", "electioneering"],
-                            "description": "'gender' requires Category 22 among disinformation_categories; 'electioneering' requires Category 1."
-                        },
-                        "quote": {
-                            "type": "string",
-                            "description": "Verbatim quote of the rhetoric, copied from your transcription in the original language."
-                        },
-                        "harm": {
-                            "type": "object",
-                            "required": ["english", "spanish"],
-                            "properties": {
-                                "english": {
-                                    "type": "string",
-                                    "description": "What the rhetoric does and to whom, in English. Do not call doctrine or opinion false."
-                                },
-                                "spanish": {
-                                    "type": "string",
-                                    "description": "What the rhetoric does and to whom, in Spanish."
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        "emotional_tone": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": ["emotion", "intensity", "evidence", "explanation"],
-                "properties": {
-                    "emotion": {
-                        "type": "object",
-                        "required": ["spanish", "english"],
-                        "properties": {
-                            "spanish": { "type": "string" },
-                            "english": { "type": "string" }
-                        }
-                    },
-                    "intensity": {
-                        "type": "integer",
-                        "description": "Intensity of the emotion, ranging from 0 to 100."
-                    },
-                    "evidence": {
-                        "type": "object",
-                        "required": ["vocal_cues", "phrases", "patterns"],
-                        "properties": {
-                            "vocal_cues": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Specific vocal characteristics observed"
-                            },
-                            "phrases": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Direct quotes demonstrating the emotion"
-                            },
-                            "patterns": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Recurring emotional patterns or themes"
-                            }
-                        }
-                    },
-                    "explanation": {
-                        "type": "object",
-                        "required": ["spanish", "english", "impact"],
-                        "properties": {
-                            "spanish": { "type": "string" },
-                            "english": { "type": "string" },
-                            "impact": {
-                                "type": "object",
-                                "required": ["credibility", "audience_reception", "cultural_context"],
-                                "properties": {
-                                    "credibility": { "type": "string" },
-                                    "audience_reception": { "type": "string" },
-                                    "cultural_context": { "type": "string" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        "political_leaning": {
-            "type": "object",
-            "required": ["score", "evidence", "explanation"],
-            "properties": {
-                "score": {
-                    "type": "number",
-                    "description": "Political leaning score, ranging from -1.0 to 1.0."
-                },
-                "evidence": {
-                    "type": "object",
-                    "required": ["policy_positions", "arguments", "rhetoric", "sources", "solutions"],
-                    "properties": {
-                        "policy_positions": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Explicit policy positions stated"
-                        },
-                        "arguments": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Specific arguments made"
-                        },
-                        "rhetoric": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Key phrases and rhetoric used"
-                        },
-                        "sources": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Sources or authorities cited"
-                        },
-                        "solutions": {
-                            "type": "array",
-                            "items": { "type": "string" },
-                            "description": "Solutions proposed"
-                        }
-                    }
-                },
-                "explanation": {
-                    "type": "object",
-                    "required": ["spanish", "english", "score_adjustments"],
-                    "properties": {
-                        "spanish": { "type": "string" },
-                        "english": { "type": "string" },
-                        "score_adjustments": {
-                            "type": "object",
-                            "required": ["initial_score", "final_score", "reasoning"],
-                            "properties": {
-                                "initial_score": { "type": "number" },
-                                "final_score": { "type": "number" },
-                                "reasoning": { "type": "string" }
-                            }
-                        }
-                    }
-                }
-            }
-        },
-        "thought_summaries": {
-            "type": "string",
-            "description": "A summary of your reasoning process, key observations, and analytical steps taken during the analysis."
-        },
-        "verification_evidence": {
-            "type": "object",
-            "required": ["searches_performed", "verification_summary"],
-            "description": "Complete documentation of all web searches performed during fact-checking.",
-            "properties": {
-                "searches_performed": {
-                    "type": "array",
-                    "items": {
-                        "type": "object",
-                        "required": ["query", "search_intent", "result_status", "results"],
-                        "properties": {
-                            "query": { "type": "string" },
-                            "search_intent": { "type": "string" },
-                            "result_status": { "type": "string", "enum": ["results_found", "no_results", "results_inconclusive", "search_failed"] },
-                            "results": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "required": ["url", "source_name", "source_type", "publication_date", "title", "relevant_excerpt", "relevance_to_claim"],
-                                    "properties": {
-                                        "url": { "type": "string" },
-                                        "source_name": { "type": "string" },
-                                        "source_type": { "type": "string", "enum": ["tier1_wire_service", "tier1_factchecker", "tier2_major_news", "tier3_regional_news", "official_source", "other"] },
-                                        "publication_date": { "type": ["string", "null"] },
-                                        "title": { "type": "string" },
-                                        "relevant_excerpt": { "type": "string" },
-                                        "relevance_to_claim": { "type": "string", "enum": ["supports_claim", "contradicts_claim", "provides_context", "inconclusive"] },
-                                        "content_fetched": { "type": "boolean" }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                },
-                "verification_summary": {
-                    "type": "object",
-                    "required": ["total_searches", "claims_contradicted", "claims_unverifiable", "key_findings"],
-                    "properties": {
-                        "total_searches": { "type": "integer" },
-                        "claims_contradicted": { "type": "integer" },
-                        "claims_unverifiable": { "type": "integer" },
-                        "key_findings": { "type": "string" }
-                    }
-                }
-            }
-        }
+  "context": {
+    "before": string,  // Part of the audio clip transcription that precedes the snippet.
+    "before_en": string,  // Translation of the `before` part into English.
+    "after": string,  // Part of the audio clip transcription that follows the snippet.
+    "after_en": string,  // Translation of the `after` part into English.
+    "main": string,  // The transcription of the snippet itself.
+    "main_en": string  // Translation of the `main` part into English.
+  },
+  "title": {  // Descriptive title of the snippet.
+    "spanish": string,  // Title of the snippet in Spanish.
+    "english": string  // Title of the snippet in English.
+  },
+  "summary": {  // Objective summary of the snippet.
+    "spanish": string,  // Summary of the snippet in Spanish.
+    "english": string  // Summary of the snippet in English.
+  },
+  "explanation": {  // Detailed explanation of the analysis findings, including why content is scored as disinformation or verified as accurate.
+    "spanish": string,  // Explanation in Spanish.
+    "english": string  // Explanation in English.
+  },
+  "disinformation_categories": [{  // Disinformation categories that the snippet belongs to.
+    "spanish": string,  // Disinformation category in Spanish.
+    "english": string  // Disinformation category in English.
+  }],
+  "keywords_detected": [string],  // Specific words or phrases that triggered the flag, in original language.
+  "language": {
+    "primary_language": string,  // Primary language of the audio (e.g., Spanish, Arabic).
+    "dialect": string,  // Specific dialect or regional variation.
+    "register": string  // Language register (formal, informal, colloquial, slang).
+  },
+  "confidence_scores": {
+    "overall": integer,  // Overall confidence score of the analysis, ranging from 0 to 100.
+    "verification_status": "verified_false" | "verified_true" | "uncertain" | "insufficient_evidence",  // Overall verification status based on evidence quality.
+    "analysis": {
+      "claims": [{
+        "quote": string,  // Direct quote of the false or misleading claim
+        "evidence": string,  // Evidence demonstrating why the claim is false
+        "score": integer,  // Confidence score for this specific claim
+        "event_date": string | null  // ISO date (YYYY-MM-DD) of the event the claim is about (when it allegedly happened), or null when the claim is not about a datable event.
+      }],
+      "validation_checklist": {"specific_claims_quoted": boolean, "evidence_provided": boolean, "scoring_falsity": boolean, "defensible_to_factcheckers": boolean, "consistent_explanations": boolean, "uncertain_claims_scored_low": boolean},
+      "score_adjustments": {"initial_score": integer, "final_score": integer, "adjustment_reason": string}
+    },
+    "categories": [{
+      "category": string,  // Name of the disinformation category.
+      "score": integer  // Confidence score for this category, ranging from 0 to 100.
+    }],
+    "harmful_rhetoric": {  // Optional; null when there is none. Harmful-rhetoric score (Section H.2). Fill it only for the station speaker's own gender-based rhetoric (Category 22) or electioneering (Category 1). It measures harm, not falsity, and the evidence rules do not cap it.
+      "score": integer,  // How clearly the passage demeans women or restricts their rights or safety, or steers votes on false or dehumanizing premises, ranging from 0 to 100.
+      "kind": "gender" | "electioneering",  // 'gender' requires Category 22 among disinformation_categories; 'electioneering' requires Category 1.
+      "quote": string,  // Verbatim quote of the rhetoric, copied from the context transcription (before, main or after) in the original language.
+      "harm": {
+        "english": string,  // What the rhetoric does and to whom, in English. Do not call doctrine or opinion false.
+        "spanish": string  // What the rhetoric does and to whom, in Spanish.
+      }
+    } | null
+  },
+  "political_leaning": {
+    "score": number,  // Political leaning score, ranging from -1.0 to 1.0.
+    "evidence": {
+      "policy_positions": [string],  // Explicit policy positions stated
+      "arguments": [string],  // Specific arguments made
+      "rhetoric": [string],  // Key phrases and rhetoric used
+      "sources": [string],  // Sources or authorities cited
+      "solutions": [string]  // Solutions proposed
+    },
+    "explanation": {
+      "spanish": string,
+      "english": string,
+      "score_adjustments": {"initial_score": number, "final_score": number, "reasoning": string}
     }
+  },
+  "verification_evidence": {  // Complete documentation of all web searches performed during fact-checking.
+    "searches_performed": [{
+      "query": string,
+      "search_intent": string,
+      "result_status": "results_found" | "no_results" | "results_inconclusive" | "search_failed",
+      "results": [{
+        "url": string,
+        "source_name": string,
+        "source_type": "tier1_wire_service" | "tier1_factchecker" | "tier2_major_news" | "tier3_regional_news" | "official_source" | "other",
+        "publication_date": string | null,
+        "title": string,
+        "relevant_excerpt": string,
+        "relevance_to_claim": "supports_claim" | "contradicts_claim" | "provides_context" | "inconclusive",
+        "content_fetched": boolean  // optional
+      }]
+    }],
+    "verification_summary": {"total_searches": integer, "claims_contradicted": integer, "claims_unverifiable": integer, "key_findings": string}
+  }
 }
 ```
 
@@ -2907,8 +2462,14 @@ Below is a complete example showing all required fields:
 
 ```json
 {
-  "transcription": "Estamos viviendo tiempos difíciles, y hay muchas cosas que no nos dicen. La economía está en declive, la inflación está aumentando y parece que el gobierno no tiene soluciones claras. Además, hay un debate constante sobre las vacunas obligatorias. Dicen que el gobierno quiere controlar nuestras mentes con las vacunas. Es por eso que están empujando tanto la vacunación obligatoria. Por eso debemos informarnos y proteger a nuestras familias.",
-  "translation": "We are living in difficult times, and there are many things they're not telling us. The economy is declining, inflation is rising, and it seems like the government doesn't have clear solutions. Additionally, there's a constant debate about mandatory vaccinations. They say the government wants to control our minds with vaccines. That's why they are pushing mandatory vaccination so hard. That's why we need to inform ourselves and protect our families.",
+  "context": {
+    "before": "Estamos viviendo tiempos difíciles, y hay muchas cosas que no nos dicen. La economía está en declive, la inflación está aumentando y parece que el gobierno no tiene soluciones claras. Además, hay un debate constante sobre las vacunaciones obligatorias.",
+    "before_en": "We are living in difficult times, and there are many things they're not telling us. The economy is declining, inflation is rising, and it seems like the government doesn't have clear solutions. Additionally, there's a constant debate about mandatory vaccinations.",
+    "after": "Por eso debemos informarnos y proteger a nuestras familias.",
+    "after_en": "That's why we need to inform ourselves and protect our families.",
+    "main": "Dicen que el gobierno quiere controlar nuestras mentes con las vacunas. Es por eso que están empujando tanto la vacunación obligatoria.",
+    "main_en": "They say the government wants to control our minds with vaccines. That's why they are pushing mandatory vaccination so hard."
+  },
   "title": {
     "spanish": "El control del gobierno a través de las vacunaciones obligatorias",
     "english": "Government Control Through Mandatory Vaccinations"
@@ -2942,14 +2503,6 @@ Below is a complete example showing all required fields:
     "primary_language": "Spanish",
     "dialect": "Mexican Spanish",
     "register": "Informal"
-  },
-  "context": {
-    "before": "Estamos viviendo tiempos difíciles, y hay muchas cosas que no nos dicen. La economía está en declive, la inflación está aumentando y parece que el gobierno no tiene soluciones claras. Además, hay un debate constante sobre las vacunaciones obligatorias.",
-    "before_en": "We are living in difficult times, and there are many things they're not telling us. The economy is declining, inflation is rising, and it seems like the government doesn't have clear solutions. Additionally, there's a constant debate about mandatory vaccinations.",
-    "after": "Por eso debemos informarnos y proteger a nuestras familias.",
-    "after_en": "That's why we need to inform ourselves and protect our families.",
-    "main": "Dicen que el gobierno quiere controlar nuestras mentes con las vacunas. Es por eso que están empujando tanto la vacunación obligatoria.",
-    "main_en": "They say the government wants to control our minds with vaccines. That's why they are pushing mandatory vaccination so hard."
   },
   "confidence_scores": {
     "overall": 92,
@@ -2995,71 +2548,6 @@ Below is a complete example showing all required fields:
     ],
     "harmful_rhetoric": null
   },
-  "emotional_tone": [
-    {
-      "emotion": {
-        "spanish": "Miedo",
-        "english": "Fear"
-      },
-      "intensity": 80,
-      "evidence": {
-        "vocal_cues": ["Raised pitch during key phrases", "Slower pace indicating seriousness"],
-        "phrases": ["controlar nuestras mentes", "proteger a nuestras familias"],
-        "patterns": ["Consistent use of fear-inducing language"]
-      },
-      "explanation": {
-        "spanish": "El orador expresa miedo sobre la manipulación del gobierno a través de las vacunas.",
-        "english": "The speaker expresses fear about government manipulation through vaccines.",
-        "impact": {
-          "credibility": "The emotional tone may cause listeners to perceive the message as urgent, potentially bypassing critical analysis.",
-          "audience_reception": "The fear expressed can resonate with individuals already distrustful of government actions.",
-          "cultural_context": "In communities with historical skepticism towards authority, such fear appeals may have heightened impact."
-        }
-      }
-    },
-    {
-      "emotion": {
-        "spanish": "Desconfianza",
-        "english": "Distrust"
-      },
-      "intensity": 85,
-      "evidence": {
-        "vocal_cues": ["Emphasized words", "Declarative tone"],
-        "phrases": ["hay muchas cosas que no nos dicen", "el gobierno no tiene soluciones claras"],
-        "patterns": ["Use of language suggesting secrecy and incompetence"]
-      },
-      "explanation": {
-        "spanish": "Hay un fuerte sentido de desconfianza hacia las acciones y políticas gubernamentales.",
-        "english": "There is a strong sense of distrust towards governmental actions and policies.",
-        "impact": {
-          "credibility": "Distrustful tone can undermine confidence in official information sources.",
-          "audience_reception": "May reinforce existing biases against government institutions.",
-          "cultural_context": "Distrust may be amplified in communities with experiences of institutional neglect."
-        }
-      }
-    },
-    {
-      "emotion": {
-        "spanish": "Preocupación",
-        "english": "Concern"
-      },
-      "intensity": 75,
-      "evidence": {
-        "vocal_cues": ["Measured tone", "Slight hesitation"],
-        "phrases": ["la economía está en declive", "inflación está aumentando"],
-        "patterns": ["Highlighting negative economic indicators"]
-      },
-      "explanation": {
-        "spanish": "El orador está preocupado por la situación económica y el impacto de las vacunaciones obligatorias en las libertades personales.",
-        "english": "The speaker is concerned about the economic situation and the impact of mandatory vaccinations on personal freedoms.",
-        "impact": {
-          "credibility": "Expressing concern may make the message more relatable to the audience.",
-          "audience_reception": "Listeners may share these concerns, increasing receptivity to the message.",
-          "cultural_context": "Economic hardship is a common concern that can transcend cultural barriers."
-        }
-      }
-    }
-  ],
   "political_leaning": {
     "score": 0.2,
     "evidence": {
@@ -3078,8 +2566,7 @@ Below is a complete example showing all required fields:
         "reasoning": "Adjusted the score to reflect the moderate nature of the content and lack of explicit policy advocacy."
       }
     }
-  },
-  "thought_summaries": "Initial observations revealed a Spanish-language audio clip discussing economic concerns and vaccination policies. The speaker's tone conveyed fear and distrust, with notable emphasis on phrases like 'controlar nuestras mentes' (control our minds). During verification, I searched for evidence supporting claims about vaccines being used for mind control and found no credible scientific support - this is a well-documented conspiracy theory. The claim about mandatory vaccinations being pushed for control purposes contradicts public health evidence showing vaccination programs aim to achieve herd immunity. I assigned high confidence scores (90-95) because the mind control claim is demonstrably false and the content promotes unfounded conspiracy theories. The political leaning was assessed as slightly conservative (0.2) based on the emphasis on individual autonomy and government distrust, though the score was adjusted from 0.3 due to lack of explicit policy advocacy. Key challenges included distinguishing between legitimate economic concerns (which don't constitute disinformation) and the conspiracy claims about vaccines (which do). The overall assessment is that this content contains significant disinformation in the COVID-19/vaccination category."
+  }
 }
 ```
 
@@ -3091,8 +2578,10 @@ The following examples demonstrate different types of political analysis. Note t
 
 ```json
 {
-  "transcription": "Los datos científicos muestran cambios en los patrones climáticos. Necesitamos equilibrar la protección ambiental con el desarrollo económico sostenible. Las soluciones deben basarse en evidencia, no en ideología.",
-  "translation": "Scientific data shows changes in climate patterns. We need to balance environmental protection with sustainable economic development. Solutions should be based on evidence, not ideology.",
+  "context": {
+    "main": "Los datos científicos muestran cambios en los patrones climáticos. Necesitamos equilibrar la protección ambiental con el desarrollo económico sostenible. Las soluciones deben basarse en evidencia, no en ideología.",
+    "main_en": "Scientific data shows changes in climate patterns. We need to balance environmental protection with sustainable economic development. Solutions should be based on evidence, not ideology."
+  },
   "political_leaning": {
     "score": 0.0,
     "explanation": {
@@ -3107,8 +2596,10 @@ The following examples demonstrate different types of political analysis. Note t
 
 ```json
 {
-  "transcription": "El sector privado necesita más libertad para innovar y crear empleos. La regulación excesiva y los altos impuestos están sofocando el crecimiento económico. Necesitamos reducir la burocracia.",
-  "translation": "The private sector needs more freedom to innovate and create jobs. Excessive regulation and high taxes are stifling economic growth. We need to reduce bureaucracy.",
+  "context": {
+    "main": "El sector privado necesita más libertad para innovar y crear empleos. La regulación excesiva y los altos impuestos están sofocando el crecimiento económico. Necesitamos reducir la burocracia.",
+    "main_en": "The private sector needs more freedom to innovate and create jobs. Excessive regulation and high taxes are stifling economic growth. We need to reduce bureaucracy."
+  },
   "political_leaning": {
     "score": 0.7,
     "explanation": {
@@ -3123,8 +2614,10 @@ The following examples demonstrate different types of political analysis. Note t
 
 ```json
 {
-  "transcription": "Necesitamos fortalecer nuestros programas sociales y garantizar el acceso universal a la atención médica. La desigualdad está creciendo y debemos invertir más en educación pública y vivienda asequible.",
-  "translation": "We need to strengthen our social programs and ensure universal access to healthcare. Inequality is growing and we must invest more in public education and affordable housing.",
+  "context": {
+    "main": "Necesitamos fortalecer nuestros programas sociales y garantizar el acceso universal a la atención médica. La desigualdad está creciendo y debemos invertir más en educación pública y vivienda asequible.",
+    "main_en": "We need to strengthen our social programs and ensure universal access to healthcare. Inequality is growing and we must invest more in public education and affordable housing."
+  },
   "political_leaning": {
     "score": -0.6,
     "explanation": {

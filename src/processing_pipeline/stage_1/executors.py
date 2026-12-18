@@ -4,6 +4,7 @@ import pathlib
 import threading
 import time
 
+import httpx
 from google import genai
 from google.genai import errors
 from google.genai.types import (
@@ -16,8 +17,9 @@ from google.genai.types import (
 from prefect.tasks import exponential_backoff
 from pydub import AudioSegment
 
-from processing_pipeline.model_config import ModelName, stage1_detection_cache, thinking_config
-from processing_pipeline.processing_utils import get_safety_settings
+from processing_pipeline.gemini_retry import FLEX_HTTP_OPTIONS, is_transient
+from processing_pipeline.model_config import ModelName, stage1_detection_cache, stage1_service_tier, thinking_config
+from processing_pipeline.processing_utils import get_safety_settings, usage_metadata_to_dict
 from utils import optional_task
 
 _DETECTION_PLACEHOLDERS = ("{kb_context}", "{metadata}", "{timestamped_transcription}")
@@ -166,7 +168,8 @@ class Stage1Executor:
         metadata: dict,
         prompt_version: dict,
         kb_context: str | None = None,
-    ):
+        flex: bool = True,
+    ) -> tuple[dict, dict]:
         values = dict(
             kb_context=kb_context,
             metadata=json.dumps(metadata, indent=2),
@@ -188,20 +191,45 @@ class Stage1Executor:
             )
 
         result = None
+        attempts = 0
         cached = _detection_cache(gemini_client, model_name, prompt_version) if stage1_detection_cache() else None
-        if cached:
+
+        def on_the_cache(**tier_options):
+            return generate(cached[1], cached_content=cached[0], **tier_options)
+
+        def uncached(**tier_options):
+            system_instruction = prompt_version["system_instruction"]
+            return generate(prompt_version["user_prompt"], system_instruction=system_instruction, **tier_options)
+
+        tier = stage1_service_tier()
+        if tier and flex:
+            attempts += 1
             try:
-                result = generate(cached[1], cached_content=cached[0])
+                result = (on_the_cache if cached else uncached)(service_tier=tier, http_options=FLEX_HTTP_OPTIONS)
+            except (errors.APIError, httpx.TimeoutException) as e:
+                # One Flex try, then the standard path: a busy Flex must not hold a file worker.
+                print(f"Flex detection call dropped ({type(e).__name__}: {e}); continuing on the standard tier")
+        on_flex = result is not None
+        if cached and not on_flex:
+            attempts += 1
+            try:
+                result = on_the_cache()
             except errors.APIError as e:
                 print(f"Detection call on the cache failed ({type(e).__name__}: {e}); running uncached")
-                _stop_using_detection_cache(cached[0])
+                # A passing 503 or 429 says nothing about the cache; only a refusal turns it off.
+                if isinstance(e, errors.ClientError) and not is_transient(e):
+                    _stop_using_detection_cache(cached[0])
+        on_cache = bool(cached) and result is not None
         if result is None:
-            result = generate(prompt_version["user_prompt"], system_instruction=prompt_version["system_instruction"])
+            attempts += 1
+            result = uncached()
 
-        usage = result.usage_metadata
-        prompt_tokens = getattr(usage, "prompt_token_count", None) or 0
-        cached_tokens = getattr(usage, "cached_content_token_count", None) or 0
-        print(f"Detection token usage: prompt={prompt_tokens} cached={cached_tokens}")
+        usage = usage_metadata_to_dict(result.usage_metadata)
+        print(
+            f"Detection token usage: prompt={usage['prompt_token_count']} "
+            f"cached={usage['cached_content_token_count']} "
+            f"thoughts={usage['thoughts_token_count']} output={usage['candidates_token_count']}"
+        )
 
         if not result.parsed:
             if not result.candidates:
@@ -213,7 +241,8 @@ class Stage1Executor:
             print(f"Response finish reason: {finish_reason}")
             raise ValueError("No response from Gemini.")
 
-        return result.parsed
+        usage |= {"model": model_name, "detection_cache": on_cache, "attempts": attempts}
+        return result.parsed, usage | ({"flex": on_flex} if tier else {})
 
 
 class GeminiTimestampTranscriptionGenerator:

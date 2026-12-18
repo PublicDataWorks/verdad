@@ -6,10 +6,11 @@ empty variable means the current production default. Values that are not ``Gemin
 plain strings so a new model can be tried before the enum learns about it. See docs/OPERATIONS.md, "Switching
 models".
 
-The Stage 1 flow-shape switches (STAGE1_TRANSCRIBE_FIRST, STAGE1_DETECTION_PASSES, STAGE1_ANCHOR_TIMESTAMPS) are
-read here too, because whether they are valid depends on STAGE1_TRANSCRIPTION_METHOD; ``stage1_flow_options()``
-reads and checks all of them at once. The Stage 2 clipping switches (STAGE2_USE_WORD_TIMES, STAGE2_CONTEXT_BEFORE_S,
-STAGE2_CONTEXT_AFTER_S) share the same flag parsing; ``stage2_clip_options()`` reads them.
+The Stage 1 flow-shape switches (STAGE1_TRANSCRIBE_FIRST, STAGE1_DETECTION_PASSES, STAGE1_ANCHOR_TIMESTAMPS,
+STAGE1_SKIP_SHORT_TRANSCRIPTS) are read here too, because whether they are valid depends on
+STAGE1_TRANSCRIPTION_METHOD; ``stage1_flow_options()`` reads and checks all of them at once. The Stage 2 clipping
+switches (STAGE2_USE_WORD_TIMES, STAGE2_CONTEXT_BEFORE_S, STAGE2_CONTEXT_AFTER_S) share the same flag parsing;
+``stage2_clip_options()`` reads them.
 """
 
 import math
@@ -61,8 +62,10 @@ STAGE1_TRANSCRIPTION_METHOD_ENV = "STAGE1_TRANSCRIPTION_METHOD"
 STAGE1_TRANSCRIBE_FIRST_ENV = "STAGE1_TRANSCRIBE_FIRST"
 STAGE1_DETECTION_PASSES_ENV = "STAGE1_DETECTION_PASSES"
 STAGE1_ANCHOR_TIMESTAMPS_ENV = "STAGE1_ANCHOR_TIMESTAMPS"
+STAGE1_SKIP_SHORT_TRANSCRIPTS_ENV = "STAGE1_SKIP_SHORT_TRANSCRIPTS"
 STAGE1_DETECTION_CACHE_ENV = "STAGE1_DETECTION_CACHE"
 STAGE1_FILE_WORKERS_ENV = "STAGE1_FILE_WORKERS"
+STAGE1_SERVICE_TIER_ENV = "STAGE1_SERVICE_TIER"
 
 # Stage 2 clipping (not models, but read and checked the same way)
 STAGE2_USE_WORD_TIMES_ENV = "STAGE2_USE_WORD_TIMES"
@@ -75,13 +78,20 @@ STAGE3_FALLBACK = ModelSetting("STAGE3_FALLBACK_MODEL", GeminiModel.GEMINI_3_5_F
 STAGE3_RESTRUCTURE = ModelSetting("STAGE3_RESTRUCTURE_MODEL", GeminiModel.GEMINI_3_8_FLASH)
 STAGE3_REPEAT_DEDUP_ENV = "STAGE3_REPEAT_DEDUP"
 STAGE3_SERVICE_TIER_ENV = "STAGE3_SERVICE_TIER"
+STAGE3_FLEX_RETRIES_ENV = "STAGE3_FLEX_RETRIES"
+STAGE3_FLEX_PAUSE_S_ENV = "STAGE3_FLEX_PAUSE_S"
+STAGE3_FLEX_HOLD_ENV = "STAGE3_FLEX_HOLD"
+STAGE3_FLEX_HOLD_MAX_H_ENV = "STAGE3_FLEX_HOLD_MAX_H"
 STAGE3_PREFETCH_SOURCES_ENV = "STAGE3_PREFETCH_SOURCES"
+STAGE3_PROMPT_CACHE_ENV = "STAGE3_PROMPT_CACHE"
 
 # Stage 4. Researchers stay on Flash: Pro invented citations several times more often (VER-391, PR #122)
 STAGE4_RESEARCHER = ModelSetting("STAGE4_RESEARCHER_MODEL", GeminiModel.GEMINI_3_8_FLASH)
 STAGE4_REVIEWER = ModelSetting("STAGE4_REVIEWER_MODEL", GeminiModel.GEMINI_3_8_FLASH)
 # kb_updater; every KB entry it writes is labelled with it (kb_entries.created_by_model)
 STAGE4_KB_WRITER = ModelSetting("STAGE4_KB_WRITER_MODEL", GeminiModel.GEMINI_3_8_FLASH)
+STAGE4_REVIEWER_SERVICE_TIER_ENV = "STAGE4_REVIEWER_SERVICE_TIER"
+STAGE4_REVIEWER_FLEX_RETRIES_ENV = "STAGE4_REVIEWER_FLEX_RETRIES"
 
 ALL_SETTINGS = (
     STAGE1_TRANSCRIPTION,
@@ -147,6 +157,8 @@ class Stage1FlowOptions:
     transcribe_first: bool = False
     detection_passes: DetectionPasses = DetectionPasses.TWO
     anchor_timestamps: bool = False
+    skip_short_transcripts: bool = False
+    service_tier: ServiceTier | None = None
 
 
 def stage1_flow_options() -> Stage1FlowOptions:
@@ -157,6 +169,9 @@ def stage1_flow_options() -> Stage1FlowOptions:
     - STAGE1_DETECTION_PASSES=one: main detection only, on every recording. Needs STAGE1_TRANSCRIBE_FIRST=true,
       the only mode in which every recording has a timestamped transcript before detection.
     - STAGE1_ANCHOR_TIMESTAMPS=true: flagged snippet times from word timestamps where the recording has them.
+    - STAGE1_SKIP_SHORT_TRANSCRIPTS=true: no detection on a recording with almost no speech (VER-495). Needs
+      STAGE1_TRANSCRIPTION_METHOD=open_model, the only transcripts the cut was measured on.
+    - STAGE1_SERVICE_TIER=flex: main detection tries the Flex tier first (VER-501); read here so a typo fails the run.
     """
     transcribe_first = _env_flag(STAGE1_TRANSCRIBE_FIRST_ENV)
     if transcribe_first and stage1_transcription_method() == TranscriptionMethod.SEGMENTS:
@@ -183,10 +198,19 @@ def stage1_flow_options() -> Stage1FlowOptions:
             "reads the timestamped transcript, which only transcribe-first produces for every recording"
         )
 
+    skip_short_transcripts = _env_flag(STAGE1_SKIP_SHORT_TRANSCRIPTS_ENV)
+    if skip_short_transcripts and stage1_transcription_method() != TranscriptionMethod.OPEN_MODEL:
+        raise ValueError(
+            f"{STAGE1_SKIP_SHORT_TRANSCRIPTS_ENV}=true needs {STAGE1_TRANSCRIPTION_METHOD_ENV}=open_model: the cut "
+            "was measured on open-model transcripts"
+        )
+
     return Stage1FlowOptions(
         transcribe_first=transcribe_first,
         detection_passes=passes,
         anchor_timestamps=stage1_anchor_timestamps(),
+        skip_short_transcripts=skip_short_transcripts,
+        service_tier=stage1_service_tier(),
     )
 
 
@@ -279,19 +303,87 @@ def stage3_repeat_dedup() -> bool:
     return _env_flag(STAGE3_REPEAT_DEDUP_ENV)
 
 
-def stage3_service_tier() -> ServiceTier | None:
-    """STAGE3_SERVICE_TIER=flex: half-price, slower main-model calls (VER-476); unset or standard means None."""
-    value = (_env(STAGE3_SERVICE_TIER_ENV) or "standard").lower()
+def _service_tier(name: str) -> ServiceTier | None:
+    value = (_env(name) or "standard").lower()
     if value == "standard":
         return None
     if value == ServiceTier.FLEX.value:
         return ServiceTier.FLEX
-    raise ValueError(f"{STAGE3_SERVICE_TIER_ENV}={value!r}; expected flex or standard")
+    raise ValueError(f"{name}={value!r}; expected flex or standard")
+
+
+def stage1_service_tier() -> ServiceTier | None:
+    """STAGE1_SERVICE_TIER=flex: main detection tries the half-price Flex tier once, then standard (VER-501)."""
+    return _service_tier(STAGE1_SERVICE_TIER_ENV)
+
+
+def stage3_service_tier() -> ServiceTier | None:
+    """STAGE3_SERVICE_TIER=flex: half-price, slower main-model calls (VER-476); unset or standard means None."""
+    return _service_tier(STAGE3_SERVICE_TIER_ENV)
+
+
+@dataclass(frozen=True)
+class Stage3FlexOptions:
+    retries: int = 0
+    pause_s: float = 1800.0
+
+
+STAGE3_FLEX_DEFAULTS = Stage3FlexOptions()
+FLEX_MAX_RETRIES = 10
+
+
+def _flex_retries(name: str) -> int:
+    retries = _env(name) or "0"
+    if not retries.isdecimal() or int(retries) > FLEX_MAX_RETRIES:
+        raise ValueError(f"{name}={retries!r}; expected a whole number from 0 to {FLEX_MAX_RETRIES}")
+    return int(retries)
+
+
+def stage3_flex_options() -> Stage3FlexOptions:
+    """STAGE3_FLEX_RETRIES (Flex retries per analysis after a 503) and STAGE3_FLEX_PAUSE_S (breaker pause)."""
+    return Stage3FlexOptions(
+        retries=_flex_retries(STAGE3_FLEX_RETRIES_ENV),
+        pause_s=_env_seconds(STAGE3_FLEX_PAUSE_S_ENV, STAGE3_FLEX_DEFAULTS.pause_s),
+    )
+
+
+@dataclass(frozen=True)
+class Stage3FlexHold:
+    mode: str
+    max_h: int
+
+
+STAGE3_FLEX_HOLD_MODES = ("half", "all")
+# The reserve RPC holds only clips aired in the last 24 h, so the cap stays well under that.
+STAGE3_FLEX_HOLD_CAP_LIMIT = 20
+
+
+def stage3_flex_hold() -> Stage3FlexHold | None:
+    """STAGE3_FLEX_HOLD=half|all: a clip Flex refuses on its first call waits in the queue for Flex, up to
+    STAGE3_FLEX_HOLD_MAX_H hours after airing (VER-499). None when off or when Stage 3 is not on Flex."""
+    mode = (_env(STAGE3_FLEX_HOLD_ENV) or "off").lower()
+    if mode == "off":
+        return None
+    if mode not in STAGE3_FLEX_HOLD_MODES:
+        raise ValueError(f"{STAGE3_FLEX_HOLD_ENV}={mode!r}; expected off, half or all")
+    max_h = _env(STAGE3_FLEX_HOLD_MAX_H_ENV) or "16"
+    if not max_h.isdecimal() or not 0 < int(max_h) < STAGE3_FLEX_HOLD_CAP_LIMIT:
+        raise ValueError(
+            f"{STAGE3_FLEX_HOLD_MAX_H_ENV}={max_h!r}; expected whole hours from 1 to {STAGE3_FLEX_HOLD_CAP_LIMIT - 1}"
+        )
+    if stage3_service_tier() is None:
+        return None
+    return Stage3FlexHold(mode=mode, max_h=int(max_h))
 
 
 def stage3_prefetch_sources() -> bool:
     """STAGE3_PREFETCH_SOURCES: hand each analysis Parallel's web sources for the clip up front (VER-481)."""
     return _env_flag(STAGE3_PREFETCH_SOURCES_ENV)
+
+
+def stage3_prompt_cache() -> bool:
+    """STAGE3_PROMPT_CACHE: the first model call reads the fixed prompt from a shared explicit cache (VER-493)."""
+    return _env_flag(STAGE3_PROMPT_CACHE_ENV)
 
 
 def stage4_researcher_model() -> ModelName:
@@ -304,6 +396,13 @@ def stage4_reviewer_model() -> ModelName:
 
 def stage4_kb_writer_model() -> ModelName:
     return resolve_model(STAGE4_KB_WRITER)
+
+
+def stage4_reviewer_flex_retries() -> int | None:
+    """STAGE4_REVIEWER_SERVICE_TIER=flex: ``analysis_reviewer`` asks the half-price Flex tier first. Returns
+    STAGE4_REVIEWER_FLEX_RETRIES (Flex retries per call after a 503), or None on the standard tier."""
+    retries = _flex_retries(STAGE4_REVIEWER_FLEX_RETRIES_ENV)
+    return retries if _service_tier(STAGE4_REVIEWER_SERVICE_TIER_ENV) else None
 
 
 # --------------------------------------------------------------------------------------------- thinking config

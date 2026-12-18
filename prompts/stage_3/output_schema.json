@@ -1,19 +1,15 @@
 {
     "type": "object",
     "required": [
-        "transcription",
-        "translation",
+        "context",
         "title",
         "summary",
         "explanation",
         "disinformation_categories",
         "keywords_detected",
         "language",
-        "context",
         "confidence_scores",
-        "emotional_tone",
         "political_leaning",
-        "thought_summaries",
         "verification_evidence"
     ],
     "properties": {
@@ -21,13 +17,35 @@
             "type": "boolean",
             "description": "Indicates whether the provided text can be converted into a valid JSON object according to the given schema. Only use when asked to convert provided text into a valid JSON object."
         },
-        "transcription": {
-            "type": "string",
-            "description": "Transcription of the entire audio clip in the original language."
-        },
-        "translation": {
-            "type": "string",
-            "description": "Translation of the transcription into English."
+        "context": {
+            "type": "object",
+            "required": ["before", "before_en", "after", "after_en", "main", "main_en"],
+            "properties": {
+                "before": {
+                    "type": "string",
+                    "description": "Part of the audio clip transcription that precedes the snippet."
+                },
+                "before_en": {
+                    "type": "string",
+                    "description": "Translation of the `before` part into English."
+                },
+                "after": {
+                    "type": "string",
+                    "description": "Part of the audio clip transcription that follows the snippet."
+                },
+                "after_en": {
+                    "type": "string",
+                    "description": "Translation of the `after` part into English."
+                },
+                "main": {
+                    "type": "string",
+                    "description": "The transcription of the snippet itself."
+                },
+                "main_en": {
+                    "type": "string",
+                    "description": "Translation of the `main` part into English."
+                }
+            }
         },
         "title": {
             "type": "object",
@@ -114,36 +132,6 @@
                 "register": {
                     "type": "string",
                     "description": "Language register (formal, informal, colloquial, slang)."
-                }
-            }
-        },
-        "context": {
-            "type": "object",
-            "required": ["before", "before_en", "after", "after_en", "main", "main_en"],
-            "properties": {
-                "before": {
-                    "type": "string",
-                    "description": "Part of the audio clip transcription that precedes the snippet."
-                },
-                "before_en": {
-                    "type": "string",
-                    "description": "Translation of the `before` part into English."
-                },
-                "after": {
-                    "type": "string",
-                    "description": "Part of the audio clip transcription that follows the snippet."
-                },
-                "after_en": {
-                    "type": "string",
-                    "description": "Translation of the `after` part into English."
-                },
-                "main": {
-                    "type": "string",
-                    "description": "The transcription of the snippet itself."
-                },
-                "main_en": {
-                    "type": "string",
-                    "description": "Translation of the `main` part into English."
                 }
             }
         },
@@ -274,65 +262,6 @@
                 }
             }
         },
-        "emotional_tone": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": ["emotion", "intensity", "evidence", "explanation"],
-                "properties": {
-                    "emotion": {
-                        "type": "object",
-                        "required": ["spanish", "english"],
-                        "properties": {
-                            "spanish": { "type": "string" },
-                            "english": { "type": "string" }
-                        }
-                    },
-                    "intensity": {
-                        "type": "integer",
-                        "description": "Intensity of the emotion, ranging from 0 to 100."
-                    },
-                    "evidence": {
-                        "type": "object",
-                        "required": ["vocal_cues", "phrases", "patterns"],
-                        "properties": {
-                            "vocal_cues": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Specific vocal characteristics observed"
-                            },
-                            "phrases": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Direct quotes demonstrating the emotion"
-                            },
-                            "patterns": {
-                                "type": "array",
-                                "items": { "type": "string" },
-                                "description": "Recurring emotional patterns or themes"
-                            }
-                        }
-                    },
-                    "explanation": {
-                        "type": "object",
-                        "required": ["spanish", "english", "impact"],
-                        "properties": {
-                            "spanish": { "type": "string" },
-                            "english": { "type": "string" },
-                            "impact": {
-                                "type": "object",
-                                "required": ["credibility", "audience_reception", "cultural_context"],
-                                "properties": {
-                                    "credibility": { "type": "string" },
-                                    "audience_reception": { "type": "string" },
-                                    "cultural_context": { "type": "string" }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        },
         "political_leaning": {
             "type": "object",
             "required": ["score", "evidence", "explanation"],
@@ -390,10 +319,6 @@
                     }
                 }
             }
-        },
-        "thought_summaries": {
-            "type": "string",
-            "description": "A summary of your reasoning process, key observations, and analytical steps taken during the analysis."
         },
         "verification_evidence": {
             "type": "object",

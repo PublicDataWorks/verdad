@@ -2,8 +2,10 @@ import asyncio
 import json
 import time
 from collections import Counter
+from dataclasses import dataclass
 
 from google import genai
+from google.genai import errors
 from google.genai.types import (
     AutomaticFunctionCallingConfig,
     Content,
@@ -21,16 +23,30 @@ from google.genai.types import (
 )
 from pydantic import ValidationError
 
-from processing_pipeline.gemini_retry import FLEX_HTTP_OPTIONS, is_transient
-from processing_pipeline.model_config import ModelName, stage3_restructure_model, thinking_config
-from processing_pipeline.processing_utils import get_safety_settings
+from processing_pipeline.gemini_retry import (
+    FLEX_HTTP_OPTIONS,
+    FLEX_RETRY_DELAY_S,
+    FLEX_RETRY_MAX_DELAY_S,
+    flex_at_capacity,
+    is_transient,
+)
+from processing_pipeline.model_config import (
+    STAGE3_FLEX_DEFAULTS,
+    ModelName,
+    Stage3FlexOptions,
+    stage3_restructure_model,
+    thinking_config,
+)
+from processing_pipeline.processing_utils import USAGE_FIELDS, get_safety_settings, usage_metadata_to_dict
 from processing_pipeline.kb_sources import parse_iso_date, url_key
+from processing_pipeline.stage_3 import prompt_cache
 from processing_pipeline.stage_3.models import (
     Stage3Output,
     apply_evidence_caps,
     apply_rhetoric_gate,
     cited_url_keys,
     fill_publication_dates,
+    fill_text_from_context,
 )
 from processing_pipeline.stage_3.web_tools import (
     SEARCH_TOOLS,
@@ -63,21 +79,10 @@ PREFETCHED_SOURCES_HEADER = (
 )
 
 
-USAGE_FIELDS = (
-    "prompt_token_count",
-    "cached_content_token_count",
-    "candidates_token_count",
-    "thoughts_token_count",
-    "tool_use_prompt_token_count",
-    "total_token_count",
-)
-
-
 class FlexBreaker:
-    """Process-wide: after MAX_DROPS Flex drops in a row, send analyses on standard for PAUSE_S."""
+    """Process-wide: after MAX_DROPS Flex drops in a row, send analyses on standard for pause_s."""
 
     MAX_DROPS = 3
-    PAUSE_S = 1800
 
     def __init__(self):
         self.drops = 0
@@ -86,18 +91,51 @@ class FlexBreaker:
     def allows(self) -> bool:
         return time.monotonic() >= self.paused_until
 
-    def record(self, dropped: bool) -> None:
+    def record(self, dropped: bool, pause_s: float = STAGE3_FLEX_DEFAULTS.pause_s) -> None:
         if not dropped:
             self.drops = 0
             return
         self.drops += 1
         if self.drops >= self.MAX_DROPS:
-            print(f"Flex dropped {self.drops} calls in a row; using the standard tier for {self.PAUSE_S} s")
-            self.paused_until = time.monotonic() + self.PAUSE_S
+            print(f"Flex dropped {self.drops} calls in a row; using the standard tier for {pause_s:g} s")
+            self.paused_until = time.monotonic() + pause_s
             self.drops = 0
 
 
 FLEX_BREAKER = FlexBreaker()
+FLEX_GATE_S = 900
+
+
+class FlexHold(Exception):
+    """Flex refused the first call of a clip that may wait; the clip goes back to New unpaid (VER-499)."""
+
+
+class FlexGate:
+    """Process-wide: closed for FLEX_GATE_S after Flex refuses a first call and while FLEX_BREAKER pauses.
+    While closed, the loop claims no clip that may wait (STAGE3_FLEX_HOLD)."""
+
+    def __init__(self):
+        self.closed_until = 0.0
+
+    def close(self) -> None:
+        print(f"Flex gate closed for {FLEX_GATE_S // 60} min")
+        self.closed_until = time.monotonic() + FLEX_GATE_S
+
+    def closed(self) -> bool:
+        return time.monotonic() < self.closed_until or not FLEX_BREAKER.allows()
+
+
+FLEX_GATE = FlexGate()
+
+
+@dataclass(frozen=True)
+class HoldState:
+    """One clip under STAGE3_FLEX_HOLD. ``wait``: throw it back when Flex refuses its first call."""
+
+    arm: bool
+    age_h: float
+    capped: bool
+    wait: bool
 
 
 def offered_tools() -> dict:
@@ -114,11 +152,6 @@ def prefetched_sources_text(sources: list[dict]) -> str:
         lines.extend(f"Excerpt: {excerpt}" for excerpt in source["excerpts"])
         lines.append("")
     return "\n".join(lines)
-
-
-def usage_metadata_to_dict(usage_metadata) -> dict:
-    """Flatten the SDK's ``usage_metadata`` into ``{field: int}`` (missing counts become 0)."""
-    return {field: getattr(usage_metadata, field, None) or 0 for field in USAGE_FIELDS}
 
 
 class ObservedToolOutput:
@@ -169,6 +202,9 @@ class Stage3Executor:
         prompt_version: dict,
         service_tier: ServiceTier | None = None,
         prefetched_sources: list[dict] | None = None,
+        flex: Stage3FlexOptions = STAGE3_FLEX_DEFAULTS,
+        cache_prompt: bool = False,
+        hold: HoldState | None = None,
     ):
         """
         Main execution method for Stage 3 analysis.
@@ -182,6 +218,8 @@ class Stage3Executor:
             audio_file: Path to the audio file
             metadata: Metadata dictionary for the audio clip
             prompt_version: The prompt version to use for analysis
+            cache_prompt: read the fixed prompt from the shared explicit cache on the first model call (VER-493)
+            hold: the clip's Flex hold state, stored in the token usage; may raise ``FlexHold`` when it says wait
 
         Returns:
             dict: Structured and validated analysis output
@@ -210,6 +248,10 @@ class Stage3Executor:
         # Upload audio file
         uploaded_audio_file = gemini_client.files.upload(file=audio_file)
 
+        usage: dict = {}
+        if hold:
+            # A dict, so the int-only counters below leave it out.
+            usage["hold"] = {"arm": hold.arm, "age_h": round(hold.age_h, 1), "capped": hold.capped}
         try:
             while uploaded_audio_file.state.name == "PROCESSING":
                 print("Processing the uploaded audio file...")
@@ -225,6 +267,10 @@ class Stage3Executor:
                 system_instruction=prompt_version["system_instruction"],
                 service_tier=service_tier,
                 prefetched_sources=prefetched_sources,
+                usage=usage,
+                flex=flex,
+                fixed_prompt=prompt_version["user_prompt"] if cache_prompt else None,
+                hold=hold,
             )
 
             # Validate with Pydantic, fall back to schema restructuring
@@ -232,8 +278,9 @@ class Stage3Executor:
 
             if not output:
                 output = await cls.__structure_with_schema(
-                    gemini_client, analysis_text, prompt_version["output_schema"]
+                    gemini_client, analysis_text, prompt_version["output_schema"], usage
                 )
+            output = fill_text_from_context(output)
 
             # Deterministic evidence gate: never let an unevidenced analysis reach the analyst feed. A
             # contradicting source only counts if a tool actually returned its URL in this session, and a result
@@ -254,7 +301,7 @@ class Stage3Executor:
             rhetoric_gate = output.pop("rhetoric_gate")
             grounding_metadata = dict(output.get("verification_evidence") or {})
             grounding_metadata["tool_usage"] = observed.tool_usage(output.get("verification_evidence"))
-            # The analysis model's tokens only, not the restructure call's (VER-476 cost per clip).
+            # The sums are the analysis model's; turns and the restructure call have their own keys.
             grounding_metadata["token_usage"] = usage
             if prefetched_sources:
                 grounding_metadata["prefetched_sources"] = len(prefetched_sources)
@@ -269,8 +316,13 @@ class Stage3Executor:
                 "response": output,
                 "grounding_metadata": json.dumps(grounding_metadata, indent=2),
                 "thought_summaries": thought_summaries or output.get("thought_summaries"),
-                "usage": usage,
+                # Counters only: evaluate_prompt.py sums every value.
+                "usage": {field: count for field, count in usage.items() if isinstance(count, int)},
             }
+        except Exception:
+            if usage.get("turns"):
+                print(f"Stage 3 attempt failed; tokens used: {json.dumps(usage)}")
+            raise
         finally:
             # A failed delete must not discard a finished analysis; the Files API drops uploads after 48 h anyway.
             if uploaded_audio_file:
@@ -289,6 +341,10 @@ class Stage3Executor:
         system_instruction: str,
         service_tier: ServiceTier | None = None,
         prefetched_sources: list[dict] | None = None,
+        usage: dict | None = None,
+        flex: Stage3FlexOptions = STAGE3_FLEX_DEFAULTS,
+        fixed_prompt: str | None = None,
+        hold: HoldState | None = None,
     ):
         """
         Analyze using the GenAI SDK with web search tools.
@@ -300,19 +356,27 @@ class Stage3Executor:
         ``KeyError`` and fails the whole analysis. Here an unknown name is answered
         with a function-response error, which lets the model correct itself.
 
+        Args:
+            usage: filled in place when given, so the caller keeps the counts if this raises
+            fixed_prompt: the start of ``user_prompt`` that the first call reads from ``prompt_cache``
+
         Returns:
             tuple: (analysis_text, thought_summaries, usage, observed) where usage is the token
             accounting summed over every model turn as a plain dict (see ``usage_metadata_to_dict``), plus
+            ``turns`` (the counts, a Flex flag and the Flex tries per turn) and
             ``flex_turns``/``flex_drops`` when ``service_tier`` asked for Flex, and
             observed is an ``ObservedToolOutput`` with the ``url_key`` of every URL the tools returned and
             the publication dates the search tool reported for them (see ``__call_tool``)
         """
         print("Analyzing with SDK + web search tools...")
 
-        usage = dict.fromkeys(USAGE_FIELDS, 0)  # every turn is billed, so sum them
+        usage = {} if usage is None else usage
+        usage |= dict.fromkeys(USAGE_FIELDS, 0) | {"turns": []}  # every turn is billed, so sum them
         if service_tier:
             usage |= {"flex_turns": 0, "flex_drops": 0}
             if not FLEX_BREAKER.allows():
+                if hold and hold.wait:
+                    raise FlexHold("Flex breaker paused")
                 service_tier = None
 
         tools = offered_tools()
@@ -342,40 +406,74 @@ class Stage3Executor:
             )
         ]
 
+        cache_name = None
+        if fixed_prompt:
+            # Its own message on every call: the first call's cache ends there, and later calls must repeat that prefix.
+            contents[0].parts[0] = Part.from_text(text=user_prompt.removeprefix(fixed_prompt))
+            contents.insert(0, Content(role="user", parts=[Part.from_text(text=fixed_prompt)]))
+            cache_name = prompt_cache.shared_cache(
+                gemini_client, model_name, system_instruction, fixed_prompt, config.tools
+            )
+
         response = None
         function_calls = []
         observed = ObservedToolOutput()
         if prefetched_sources:
-            contents[0].parts.append(Part.from_text(text=prefetched_sources_text(prefetched_sources)))
+            contents[-1].parts.append(Part.from_text(text=prefetched_sources_text(prefetched_sources)))
             # Shown to the model, so the evidence gate counts them like URLs a tool returned.
             observed.urls.update(filter(None, (url_key(source["url"]) for source in prefetched_sources)))
         called: set[str] = set()
+        flex_retries_left = flex.retries
         for turn in range(MAX_MODEL_TURNS):
             if turn == MAX_MODEL_TURNS - 1:
                 print(f"Turn budget of {MAX_MODEL_TURNS} reached; asking for the final answer with tools off")
                 config = config.model_copy(update={"tool_config": NO_TOOLS})
                 contents[-1].parts.append(Part.from_text(text=FINAL_TURN_NOTICE))
-            try:
-                response = await gemini_client.aio.models.generate_content(
-                    model=model_name, contents=contents, config=config
-                )
+            flex_tries = 0
+            while True:
                 if config.service_tier:
-                    usage["flex_turns"] += 1
-                    FLEX_BREAKER.record(dropped=False)
-            except Exception as e:
-                # is_transient also counts ValueError, which here is our bug or the SDK's, not a Flex drop.
-                if not config.service_tier or isinstance(e, ValueError) or not is_transient(e):
-                    raise
-                # Flex is best-effort; one drop moves the rest of this analysis to standard so it can't stall.
-                print(f"Flex call dropped ({type(e).__name__}: {e}); continuing on the standard tier")
-                usage["flex_drops"] += 1
-                FLEX_BREAKER.record(dropped=True)
-                config = config.model_copy(update={"service_tier": None, "http_options": None})
-                response = await gemini_client.aio.models.generate_content(
-                    model=model_name, contents=contents, config=config
-                )
-            for field, count in usage_metadata_to_dict(response.usage_metadata).items():
+                    flex_tries += 1
+                request = {"contents": contents, "config": config}
+                cached = bool(cache_name) and turn == 0
+                if cached:
+                    # The API rejects a system instruction or tools next to a cache that holds them.
+                    in_cache = {"cached_content": cache_name, "system_instruction": None, "tools": None}
+                    request = {"contents": contents[1:], "config": config.model_copy(update=in_cache)}
+                try:
+                    response = await gemini_client.aio.models.generate_content(model=model_name, **request)
+                    break
+                except Exception as e:
+                    if cached and isinstance(e, errors.ClientError) and not is_transient(e):
+                        print(f"Stage 3 prompt cache refused ({e}); redoing the call uncached")
+                        prompt_cache.forget(cache_name)
+                        cache_name = None
+                        continue
+                    # is_transient also counts ValueError, which here is our bug or the SDK's, not a Flex drop.
+                    if not config.service_tier or isinstance(e, ValueError) or not is_transient(e):
+                        raise
+                    if flex_retries_left and flex_at_capacity(e):
+                        flex_retries_left -= 1
+                        delay = min(FLEX_RETRY_DELAY_S * 2 ** (flex_tries - 1), FLEX_RETRY_MAX_DELAY_S)
+                        print(f"Flex at capacity; retrying in {delay} s ({flex_retries_left} retries left)")
+                        await asyncio.sleep(delay)
+                        continue
+                    # Only a refusal holds: a clip that fails another way every time would stall the hold arm.
+                    if hold and turn == 0 and flex_at_capacity(e):
+                        FLEX_GATE.close()
+                        if hold.wait:
+                            raise FlexHold(f"Flex refused the first call: {e}") from e
+                    # Flex is best-effort; one drop moves the rest of this analysis to standard so it can't stall.
+                    print(f"Flex call dropped ({type(e).__name__}: {e}); continuing on the standard tier")
+                    usage["flex_drops"] += 1
+                    FLEX_BREAKER.record(dropped=True, pause_s=flex.pause_s)
+                    config = config.model_copy(update={"service_tier": None, "http_options": None})
+            if config.service_tier:
+                usage["flex_turns"] += 1
+                FLEX_BREAKER.record(dropped=False)
+            turn_usage = usage_metadata_to_dict(response.usage_metadata)
+            for field, count in turn_usage.items():
                 usage[field] += count
+            usage["turns"].append(turn_usage | {"flex": bool(config.service_tier), "flex_tries": flex_tries})
             function_calls = cls.__function_calls(response)
             if not function_calls:
                 break
@@ -503,6 +601,7 @@ class Stage3Executor:
         gemini_client: genai.Client,
         analysis_text: str,
         output_schema: dict,
+        usage: dict,
     ):
         print("Restructuring response with schema validation...")
 
@@ -531,6 +630,7 @@ class Stage3Executor:
             ),
         )
 
+        usage["restructure"] = usage_metadata_to_dict(response.usage_metadata) | {"model": model_name}
         parsed_response = response.parsed
 
         if not parsed_response:

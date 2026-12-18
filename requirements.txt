@@ -19,6 +19,9 @@ pytest==8.3.3
 supabase==2.22.0
 supabase-auth==2.22.0 # Pin to match supabase version
 supabase-functions==2.22.0
+postgrest==2.34.1 # supabase 2.22.0 sets no version for these three
+storage3==2.34.1
+realtime==2.34.1
 httpx==0.28.1 # Direct import in supabase_utils.py; supabase requires >=0.26,<0.29
 pydub==0.25.1
 openai==1.57.1

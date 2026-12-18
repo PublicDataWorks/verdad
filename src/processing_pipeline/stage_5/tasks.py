@@ -81,13 +81,19 @@ def generate_snippet_embedding(openai_client, supabase_client, snippet_id, snipp
 
     except Exception as e:
         print(f"Failed to generate vector embedding for snippet {snippet_id}: {e}")
-        upsert_snippet_embedding_to_supabase(
-            supabase_client=supabase_client,
-            snippet_id=snippet_id,
-            snippet_document=snippet_document,
-            document_token_count=document_token_count,
-            embedding=None,
-            model_name=model_name,
-            status="Error",
-            error_message=str(e)
-        )
+        try:
+            upsert_snippet_embedding_to_supabase(
+                supabase_client=supabase_client,
+                snippet_id=snippet_id,
+                snippet_document=snippet_document,
+                document_token_count=document_token_count,
+                embedding=None,
+                model_name=model_name,
+                status="Error",
+                error_message=str(e)
+            )
+        except Exception as status_error:
+            # Raising would end the loop; with no row saved, the loop picks the snippet again.
+            print(
+                f"Could not save the Error row for snippet {snippet_id}: {type(status_error).__name__}: {status_error}"
+            )

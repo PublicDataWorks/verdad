@@ -327,6 +327,42 @@ The five dead `lite` stations (WOLS, WNZK, WGSP, WYMY, KMRO) were disabled on 20
 stations with no audio for months (KENO, KNNR, WURN, KFUE, WDJA) on 2026-10-09 (VER-425). Both take effect only
 after a deploy.
 
+## Holding a station out of Stage 3
+
+A station keeps recording and its clips are still flagged and cut, but some or all of them skip the Stage 3
+fact-check (VER-540). Two columns on `station_priority` set it, both off by default:
+
+- `stage3_keep_one_in = N` (2 to 16): Stage 3 runs 1 new clip in N; the rest are held.
+- `stage3_hold = true`: every new clip is held.
+
+The trigger `snippets_station_hold` gives a held clip the status `Held` when Stage 2 inserts it. No stage claims
+that status, so no deploy or restart is needed. A setting acts on clips inserted after it; clips already `New` run.
+
+```sql
+-- 1 in 8 on, with the exact code (a wrong code changes 0 rows without an error). A full hold wins, so clear it:
+UPDATE station_priority SET stage3_hold = false, stage3_keep_one_in = 8 WHERE radio_station_code = 'WWFE - 670 AM'
+RETURNING radio_station_code, stage3_hold, stage3_keep_one_in;
+-- Off: stage3_keep_one_in = NULL, stage3_hold = false. Held clips stay Held.
+
+-- Held clips per station:
+SELECT radio_station_code, count(*) FROM snippets WHERE status = 'Held' GROUP BY 1 ORDER BY 2 DESC;
+
+-- Release, in batches by recorded_at. Each released clip costs one Stage 3 run:
+UPDATE snippets SET status = 'New'
+WHERE status = 'Held' AND radio_station_code = 'WWFE - 670 AM' AND recorded_at >= '...' AND recorded_at < '...';
+```
+
+- The kept clips are those whose id byte 14 modulo N is 0. The Flex hold reads byte 15, so the two do not interact.
+- `Held` is not the Flex hold (`STAGE3_FLEX_HOLD`): a clip that waits for Flex is a `New` row.
+- A held clip gets no repeat copy: the repeat check runs inside Stage 3.
+- A released clip is scored as it enters `New`, so old clips of a tier A station run ahead of the backlog.
+- Only a station with a `station_priority` row can be held. A source without a row always runs.
+- Do not pass a held id to `reprocess_snippets.py --stage 4`: it sends an unanalysed clip to review.
+- Rollback: settings off, release or leave the held clips, then
+  `DROP TRIGGER snippets_station_hold ON snippets; DROP FUNCTION snippets_station_hold();` and
+  `ALTER TABLE station_priority DROP COLUMN stage3_hold, DROP COLUMN stage3_keep_one_in;`. The enum value `Held`
+  stays; Postgres cannot drop it.
+
 ## Switching models
 
 Every Gemini call resolves its model at call time in `src/processing_pipeline/model_config.py`, from an env var on
@@ -343,19 +379,28 @@ model id (spaces, a swallowed `# comment`) raises `ValueError` when the call run
 | `STAGE1_TRANSCRIBE_FIRST` | Stage 1 flow shape: one transcription per recording supplies every transcript (needs `STAGE1_TRANSCRIPTION_METHOD=transcribe` or `open_model`) | `false` | `transcriptor` on every row |
 | `STAGE1_DETECTION_PASSES` | Stage 1 detection: `two` (initial, then main when flagged) or `one` (main only, every recording; needs `STAGE1_TRANSCRIBE_FIRST=true`) | `two` | `initial_detection_result` is null with `one` |
 | `STAGE1_ANCHOR_TIMESTAMPS` | Stage 1 main detection: flagged snippet times from word timestamps where the row has them | `false` | per snippet in `detection_result` |
-| `STAGE1_DETECTION_CACHE` | Stage 1 main detection: the system instruction and the fixed prompt text (everything above the knowledge-base block) sit in one Gemini explicit cache per worker process (1 h TTL, rebuilt 5 min before it ends) and bill at the cached rate; the call sends only the knowledge-base block, metadata and transcript. If the cache cannot be created or a call on it fails, detection runs uncached until the next rebuild. Needs detection prompt 3.2.0 or later and a model with explicit caching (VER-482) | `false` | `Detection token usage: prompt=… cached=…` in the run log |
+| `STAGE1_DETECTION_CACHE` | Stage 1 main detection: the system instruction and the fixed prompt text (everything above the knowledge-base block) sit in one Gemini explicit cache per worker process (1 h TTL, rebuilt 5 min before it ends) and bill at the cached rate; the call sends only the knowledge-base block, metadata and transcript. If the cache cannot be created or Gemini refuses a call on it (a 4xx other than 408 and 429), detection runs uncached until the next rebuild; a call on it that fails another way (503, 504, 429) is redone uncached once and the cache stays on. Needs detection prompt 3.2.0 or later and a model with explicit caching (VER-482) | `false` | `detection_result.token_usage` on the Stage 1 row (`cached_content_token_count`, `detection_cache`, `attempts`); `Detection token usage: prompt=… cached=…` in the run log |
+| `STAGE1_SERVICE_TIER` | Stage 1 main detection tier: `flex` makes one half-price Flex call per recording (on the detection cache when `STAGE1_DETECTION_CACHE` is on, 16 min timeout instead of 10). Any Flex API error or timeout redoes the call on standard; there is no Flex retry or pause, because a waiting call holds one file worker (`STAGE1_FILE_WORKERS`) (VER-501) | `standard` | `flex` (true or false) in `detection_result.token_usage` on the Stage 1 row, only when the tier is `flex`; `Flex detection call dropped` in the run log |
 | `STAGE1_FILE_WORKERS` | Stage 1 recordings one run keeps in flight at once (GPU worker, see below) | `1` | not stored |
+| `STAGE1_SKIP_SHORT_TRANSCRIPTS` | Stage 1: no detection on a recording with almost no speech (needs `STAGE1_TRANSCRIPTION_METHOD=open_model`; GPU worker env only, see below) | `false` | `detection_result.skipped` on the skipped row |
 | `STAGE2_USE_WORD_TIMES` | Stage 2 clipping: cut snippets that carry `start_s`/`end_s` at millisecond precision around the words | `false` | `snippets.start_time`/`end_time`/`duration`/`recorded_at` |
 | `STAGE2_CONTEXT_BEFORE_S` / `STAGE2_CONTEXT_AFTER_S` | Stage 2 padding for the word-time cut, float seconds >= 0 | the flow's `context_before_seconds` / `context_after_seconds` (90 / 60 in `main.py`) | (the clip itself) |
 | `STAGE3_MAIN_MODEL` | Stage 3 analysis (tool loop); the review and feed line is 90 for `gemini-3.*`, 95 for any other model (VER-466) | `gemini-3.8-flash` | `snippets.analyzed_by` |
 | `STAGE3_FALLBACK_MODEL` | Stage 3 analysis after any non-auth API error from the main model | `gemini-3.5-flash` | `snippets.analyzed_by` |
 | `STAGE3_RESTRUCTURE_MODEL` | Stage 3 JSON restructuring when the analysis fails validation | `gemini-3.8-flash` | not stored |
 | `STAGE3_REPEAT_DEDUP` | Stage 3 queue loop: a snippet whose Stage 1 excerpt matches a Processed original of the same station (trigram 0.85, within 7 days either way, same Stage 3 prompt version) gets that analysis copied instead of a Gemini call (VER-465). A Stage 3 prompt bump finds no sources for up to 7 days | `false` | `snippets.repeat_of` |
-| `STAGE3_SERVICE_TIER` | Stage 3 main-model analysis tier: `flex` is half price but slower (up to 15 min per call). Flex calls time out after 16 min instead of 10. A Flex 429/503/timeout redoes that turn on standard, and the rest of that analysis stays on standard; after 3 drops in a row the process skips Flex for 30 min. The fallback model always runs on standard (VER-476) | `standard` | `flex_turns`/`flex_drops` in `grounding_metadata.token_usage` |
+| `STAGE3_SERVICE_TIER` | Stage 3 main-model analysis tier: `flex` is half price but slower (up to 15 min per call). Flex calls time out after 16 min instead of 10. A Flex 429/503/timeout redoes that turn on standard (a 503 only once the `STAGE3_FLEX_RETRIES` budget is spent), and the rest of that analysis stays on standard; after 3 such turns in a row the process skips Flex for `STAGE3_FLEX_PAUSE_S`. The fallback model always runs on standard (VER-476) | `standard` | `flex_turns`/`flex_drops` in `grounding_metadata.token_usage` |
+| `STAGE3_FLEX_RETRIES` | Flex retries per analysis after a Flex 503 (at capacity), 0 to 10; once spent, the next refused turn goes to standard. Within a turn the wait is 15 s, then doubles, up to 120 s. A Flex 429 or timeout is never retried on Flex | `0` | `flex_tries` per turn in `grounding_metadata.token_usage.turns`; log line `Flex at capacity; retrying` |
+| `STAGE3_FLEX_PAUSE_S` | Seconds a process skips Flex after 3 Flex turns in a row went to standard | `1800` | log line `Flex dropped 3 calls in a row` |
+| `STAGE3_FLEX_HOLD` | Only with `STAGE3_SERVICE_TIER=flex`: `half` or `all` makes a clip wait in the queue for Flex when Flex refuses its first call (a 503 with the `STAGE3_FLEX_RETRIES` budget spent) instead of running it at full price. The clip goes back to `New` with no Error and no change to `analysis_attempts`; that loop then claims no waiting clip for 15 min (also while `STAGE3_FLEX_PAUSE_S` runs), and waiting clips are served oldest first. `half` holds clips whose id ends in an even byte. Any other Flex error, a clip past `STAGE3_FLEX_HOLD_MAX_H`, the fallback model and by-id runs behave as without it. See "Flex hold" below before turning it on (VER-499) | `off` | `hold` (`arm`, `age_h` at claim, `capped`) in `grounding_metadata.token_usage`; log lines `Flex hold: <id> back to New`, `Flex gate closed for 15 min`, `Hold cap passed` |
+| `STAGE3_FLEX_HOLD_MAX_H` | Hours after airing (`recorded_at`) past which a clip no longer waits, 1 to 19 | `16` | `hold.capped` |
 | `STAGE3_PREFETCH_SOURCES` | Stage 3: one Parallel Decisions call per clip (the Stage 1 explanation as input, 0.001 USD) before the analysis; its cited sources (title, URL, excerpts) follow the audio in the first request and count as tool-returned URLs for the evidence gate. The web tools stay on. Needs the `PARALLEL_API_KEY` secret; a failed or timed-out call (20 s) leaves the clip analyzed without sources (VER-481) | `false` | `grounding_metadata.prefetched_sources` (source count; absent when the clip had none) |
+| `STAGE3_PROMPT_CACHE` | Stage 3 main model: the first model call of an analysis reads the tool declarations, the system instruction and the fixed prompt (about 30k tokens) from one Gemini explicit cache and bills them at the cached rate; later calls send them inline and rely on implicit caching. With it on, the fixed prompt is its own user message on every call. All Stage 3 runs share the cache: it is found by display name (`stage3-prompt-<hash of model, system instruction, prompt and tools>`), has a 1 h TTL and is extended every 30 min by each run that uses it, so it ends within an hour of the last analysis. If the cache cannot be listed, renewed or created, or the API refuses a call on it (a 4xx other than 408/429), that call runs uncached and the run stays uncached for up to 30 min. Not used by the fallback model. Measured on `gemini-3.8-flash`: two full analyses on standard, and one first call on Flex, which accepted the cache (4 Dec 2026); Gemini 4 models cache implicitly across requests and do not need it (VER-493) | `false` | `cached_content_token_count` of the first entry in `grounding_metadata.token_usage.turns`; log line `Stage 3 prompt cache created` |
 | `STAGE4_RESEARCHER_MODEL` | Stage 4 `kb_researcher` and `web_researcher` | `gemini-3.8-flash` | not stored |
 | `STAGE4_REVIEWER_MODEL` | Stage 4 `analysis_reviewer` | `gemini-3.8-flash` | `snippets.reviewed_by` |
 | `STAGE4_REVIEWER_THINKING` | Stage 4 `analysis_reviewer` thinking level (`minimal`/`low`/`medium`/`high`); 3.x defaults to `high`, whose thoughts count against the agent's 16k output cap and truncated review JSON | `medium` on Gemini 3.x, the model default on 2.5, nothing on Gemma | not stored |
+| `STAGE4_REVIEWER_SERVICE_TIER` | Stage 4 `analysis_reviewer` tier: `flex` is half price but slower (up to 15 min per call, timeout 16 min). A Flex 429/503/timeout redoes the call on standard (a 503 only once the `STAGE4_REVIEWER_FLEX_RETRIES` budget is spent). The researcher agents stay on standard | `standard` | `flex_turns`/`flex_drops`/`flex_tries` in `grounding_metadata.stage_4_token_usage` (`total` and `by_agent.analysis_reviewer`) |
+| `STAGE4_REVIEWER_FLEX_RETRIES` | Flex retries per reviewer call after a Flex 503 (at capacity), 0 to 10. The wait is 15 s, then doubles, up to 120 s. A Flex 429 or timeout is never retried on Flex | `0` | `flex_tries`; log line `Flex at capacity; retrying` |
 | `STAGE4_KB_WRITER_MODEL` | Stage 4 `kb_updater` (off: `KB_UPDATER_ENABLED = False`) | `gemini-3.8-flash` | `kb_entries.created_by_model` |
 
 ```bash
@@ -372,6 +417,15 @@ analysis fails validation.
 `fly secrets set` restarts the app's machines, which orphans in-flight runs and leaves the workers idle until runs
 are recreated (see "Workers idle after any deploy" in the gotchas below). The variables apply to every process group of the app, so the second Stage 1 and Stage 4 workers
 switch together with the first.
+
+**Flex hold (VER-499).** Order: apply migration `20261208100000_stage3_flex_hold_claim.sql` in one request and
+record it, deploy the code with `STAGE3_FLEX_HOLD` unset, then `fly secrets set -a processing-worker
+STAGE3_FLEX_HOLD=half`, recreate the runs (`scripts/start_processing.sh`) and check that every Stage 3 run claims
+clips. With the setting on and the migration missing, every claim fails and the Stage 3 loops stop. Rollback:
+`fly secrets unset -a processing-worker STAGE3_FLEX_HOLD` and recreate the runs; waiting clips are plain `New` rows
+and run at once. To also restore the old function, follow the migration header: drop the four-argument signature
+first, because two signatures make every claim fail. A repeat copy carries its source's `token_usage`, so read
+`hold` only on rows with `repeat_of IS NULL`.
 
 **Thinking config.** Call sites state a 2.5-style thinking budget and `thinking_config()` sends what the model accepts:
 the budget on Gemini 2.x (2.5 Pro gets at least 128, since it cannot turn thinking off); on Gemini 3.x a
@@ -454,6 +508,40 @@ A run stops after 10,000 recordings, so it lasts until the next 6-hourly restart
 Hugging Face id `CohereLabs/cohere-transcribe-arabic-07-2026`, a gated repo: it needs `HF_TOKEN` from an account
 granted access). Without the GPU packages the run fails at start
 with "needs requirements-gpu.txt", before it claims a recording.
+
+**Skipping recordings with a short transcript** (`STAGE1_SKIP_SHORT_TRANSCRIPTS`, VER-495; off by default). About a
+third of recordings are music with almost no speech. With the flag on, a recording skips KB retrieval and detection
+(no Gemini call, no OpenAI embedding call) when its file is under 100,000 bytes, or when its plain transcript, scaled
+to a full recording, is under 5,000 characters: `round(chars * 14,400,757 / file_size) < 5,000` (14,400,757 bytes =
+30 min at 64 kbps; constants in `stage_1/constants.py`, rule in `is_short_transcript`). The scaling keeps a short
+recording with dense speech in detection; a row with no `file_size` is always detected. On 7 days of open-model
+transcripts (9 to 15 Dec 2026, 16,788 recordings) the rule covered 26.5% of recordings, which had produced 1 of
+the 758 snippets at confidence 85 or more, none at 90+. The cut was measured on open-model transcripts only, so the flag
+with any other `STAGE1_TRANSCRIPTION_METHOD` fails the run at start with a `ValueError`. Set it in the GPU worker's
+environment only, never as a `processing-worker` Fly secret: the Fly Stage 1 process groups share those secrets, run
+another method, and would fail every run. Transcription is unchanged. A skipped recording ends `Processed`, and its
+Stage 1 row is `Processed` with both transcripts (the `[MM:SS]` one with its words),
+`detection_prompt_version_id` = null and `detection_result` = `{"flagged_snippets": [], "skipped": {"reason":
+"short_transcript", "transcript_chars", "file_size", "duration_s"}}`. So `detection_result is not null` no longer
+means detection ran; `detection_prompt_version_id is not null` does. Count the skips through
+`audio_files.recorded_at` (the Stage 1 table has no index on its dates):
+
+```sql
+select count(*) filter (where r.detection_result->'skipped'->>'reason' = 'short_transcript') as skipped,
+       count(*) as total
+from stage_1_llm_responses r join audio_files a on a.id = r.audio_file
+where a.recorded_at >= now() - interval '1 day';
+```
+
+A skipped recording makes no snippet, so what the gate loses cannot be measured while it is on. To audit or reverse
+it: turn the flag off on every GPU worker (environment, then restart the service), then run
+`Stage 1: Undo Disinformation Detection` on the skipped recordings, about 100 ids per run (the ids travel in the
+request URL). A worker that still has the flag on would skip a re-queued recording again. Undo deletes every Stage 1
+row of a recording, then sets the recording back to `New`, so pick only recordings whose every Stage 1 row is a
+skip row and that have no row in `snippets`. A failed run can leave recordings `Processed` with no Stage 1 row: run
+it again with the same ids.
+Each re-queued recording is transcribed again: 30 days of skips is about 24,600 recordings, about 10 days of one GPU
+worker.
 
 **Word-boundary clipping** (`STAGE2_USE_WORD_TIMES`, `STAGE2_CONTEXT_BEFORE_S`, `STAGE2_CONTEXT_AFTER_S`; off by
 default). Without it, Stage 2 cuts from the whole-second `start_time`/`end_time` even when Stage 1 anchored the
@@ -540,6 +628,21 @@ refuses the production project unless `--allow-production` is passed.
   SELECT status, count(*), min(recorded_at), max(recorded_at) FROM public.audio_files
   WHERE status IN ('New', 'Processing') GROUP BY status;
   ```
+
+  Stage 2 rows (`stage_1_llm_responses`) are swept by `sweep_stuck_stage_1_llm_responses` (hourly at :45, VER-504)
+  once migration `20261209100000` is applied: a `Processing` row stuck 2 h to 7 days goes back to `New` and counts
+  in `stage_1_llm_responses.retry_attempts`; the next time it sticks it goes to `Error` ("Stuck in Processing again
+  after 1 requeue(s)"). The cap is 1 because production has one Stage 2 run, and a row that kills it (an OOM while
+  decoding, for example) stops clipping until the next restart. A missing audio file (HTTP 404 from R2) does not
+  end the loop: the run marks the row `Error` and goes on. Any other download failure still ends the run, so in
+  an R2 outage the waiting rows stay `New` and only the row in flight is left for this sweep. A rerun clips only
+  the segments that have no snippet row yet, so a partly clipped row makes no duplicate. Rows stuck over 7 days
+  are never touched (a backlog decision, as for audio files); count them with:
+
+  ```sql
+  SELECT count(*), min(updated_at), max(updated_at) FROM public.stage_1_llm_responses
+  WHERE status = 'Processing' AND updated_at < now() - interval '7 days';
+  ```
 - **Stage 3 polls `New` newest-first**, so old rows never drain on their own; reprocess them by id.
 - **`Error` is otherwise terminal.** Nothing in the pipeline re-selects an `Error` row, and because transcription
   is a Stage 3 output a snippet that fails Stage 3 has no text and cannot be found by search. The function
@@ -607,6 +710,14 @@ refuses the production project unless `--allow-production` is passed.
 - **Transient Gemini errors are retried** (`src/processing_pipeline/gemini_retry.py`: 429/5xx and empty or
   unparseable output, waits of 30 s, 2 min, 5 min) in Stage 3 and Stage 4; the snippet only reaches `Error`
   after the fourth failure, with that message stored. Rerun those ids once the outage is over.
+- **Token counts per clip** (VER-490) sit in `snippets.grounding_metadata`. Stage 3 writes `token_usage`: sums for
+  the analysis model, `turns` (the counts and a `flex` flag per model turn), `restructure` (the coercion call's
+  counts and model) and `flex_turns`/`flex_drops`. Stage 4 writes `stage_4_token_usage` (`total` and `by_agent`,
+  last attempt only) and moves the Stage 3 record under `stage_3_verification_evidence.token_usage` (it stays only
+  in `previous_analysis` when that record has no `searches_performed`). A repeat carries a copy of its source's
+  counts, so sum spend with `repeat_of IS NULL`. Failed attempts are not stored; they print
+  `Stage 3 attempt failed; tokens used:` or `Stage 4 attempt failed; tokens used:`. A dropped Flex call leaves no
+  counts. Each turn also carries `flex_tries`, the Flex calls made for it (see `STAGE3_FLEX_RETRIES`).
 - **Stage 4 reviews carry a tool record and a citation check** (VER-391) in `snippets.grounding_metadata`:
   `stage_4_tool_record` lists every `searxng_web_search` / `web_url_read` call (query or URL, status, returned URLs;
   the record's `time_range` is null since VER-392 hid that argument from the Stage 4 searcher),
@@ -635,13 +746,18 @@ refuses the production project unless `--allow-production` is passed.
 - **The web researcher's first model turn is forced to be a `searxng_web_search` call** (VER-406, `force_first_search`
   in `stage_4/agents.py`): on Flash the agent otherwise skipped the tools in about half of the reviews and narrated a
   search report from memory. After one tool answer the model chooses freely again.
-- **A transient DB error on the fetch-work RPC no longer kills the stage loop** (VER-378): statement timeout
+- **A transient DB error on the fetch-work RPC no longer kills the stage loop** (VER-378, VER-494): statement timeout
   (`57014`), lock/deadlock, server restart (`57P01`-`57P03`), any class-08 connection error, PostgREST's own
-  `PGRST000`-`PGRST002` (cannot reach Postgres / schema cache reloading after DDL) or gateway 502/503/504/520/522/524
+  `PGRST000`-`PGRST002` (cannot reach Postgres / schema cache reloading after DDL) or gateway 502/503/504/520-526/530
   reads as "no work" and the loop
   retries after its 60 s sleep; before, the run failed and the stage sat idle until the next cron tick. Any other
   error (a 500 included) still fails the run. Production DDL still pushes the pipeline's queries past their
   timeout, so expect a dip while it runs.
+- **A failed `Error` status write no longer kills the stage loop** (VER-503): when an item fails and the `Error`
+  write fails too (a Supabase outage longer than one call), the handler logs `Could not mark ... as Error` (Stage 5:
+  `Could not save the Error row`) and the loop goes on. The item keeps its in-flight status: the hourly stuck sweeps
+  pick up a Stage 1 file and a Stage 3 or 4 clip, Stage 5 fetches the snippet again (no embedding row was saved),
+  and a Stage 2 `stage_1_llm_responses` row stays `Processing` until its own sweep requeues it (VER-504, above).
 - **Gemini quota**: about 2,800 stage 3 analyses per day at the current tier, reset 07:00 UTC (midnight PT).
   5 loop runs already use most of it; `429 RESOURCE_EXHAUSTED` errors need a requeue after the reset.
 - **PostgREST statement timeout is 2 min**: big counts/updates time out through the API; use the Supabase SQL
@@ -730,4 +846,5 @@ meantime, `migration repair --linked --status applied` its 14-digit version too.
   so every `print()` in `src/` appears in the flow run logs. The UI asks for the `PREFECT_API_AUTH_STRING` credential.
 - Sentry: `sentry_sdk.init(dsn=SENTRY_DSN)` in the three entrypoints. Project/org: **unknown**.
 - Data-level health: row `status` columns (`New`, `Processing`, `Processed`, `Error`, `Ready for review`, `Reviewing`)
-  on `audio_files`, `stage_1_llm_responses`, `snippets`; `error_message` holds the exception text.
+  on `audio_files`, `stage_1_llm_responses`, `snippets`; `error_message` holds the exception text. `snippets` also
+  has `Held` (see "Holding a station out of Stage 3").
