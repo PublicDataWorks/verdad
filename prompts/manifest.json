@@ -36,8 +36,8 @@
     }
   },
   "stage_3": {
-    "version": "1.5.0",
-    "description": "claims[].event_date for date precedence and the code-enforced breaking-news cap; document the deterministic evidence gate (VER-369)",
+    "version": "2.0.0",
+    "description": "Answer without emotional_tone, thought_summaries and the top-level transcription and translation (the text goes in context); the inline JSON Schema written as a compact outline (VER-498)",
     "files": {
       "system_instruction": "prompts/stage_3/system_instruction.md",
       "user_prompt": "prompts/stage_3/analysis_prompt.md",
