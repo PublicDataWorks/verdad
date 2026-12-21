@@ -97,7 +97,7 @@ the lock forever):
 2. `fly machine restart <id>` (timeout 120 s each) for each id in `$FLY_MACHINE_IDS` (comma-separated Fly secret
    on the `prefect` app; values **unknown**). Needs flyctl auth on that machine (`FLY_API_TOKEN`, **unknown** how it
    is provided).
-3. Waits 30 s, runs `start_recording.sh` (timeout 600 s; one `prefect deployment run` per station, 54 stations),
+3. Waits 30 s, runs `start_recording.sh` (timeout 600 s; one `prefect deployment run` per enabled station),
    waits 10 s, runs `start_processing.sh` (timeout 600 s; N runs per stage: `STAGE_{1..5}_FLOW_RUNS`, defaults
    2/1/2/1/1; plus one Stage 1 GPU run per name in `GPU_WORKER_NAMES`).
 

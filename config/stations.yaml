@@ -103,11 +103,13 @@ stations:
     state: "Nevada"
     recorder: max
     enabled: false
+  # Disabled 2026-12-21 (VER-545): no audio since 2026-12-19, the station's stream server has no stream.
   - code: "KCKO - 107.9 FM"
     name: "Mas Radio"
     url: "https://s5.mexside.net:8000/stream?type=http&nocache=3"
     state: "Arizona"
     recorder: max
+    enabled: false
   - code: "KZLZ - 105.3 FM"
     name: "La Poderosa"
     url: "https://ice42.securenetsystems.net/KZLZ"
