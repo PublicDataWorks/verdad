@@ -59,3 +59,40 @@ def test_update_source(client, mock_supabase):
     client.update_source("s1", {"consecutive_failures": 0})
     mock_supabase.table.return_value.update.assert_called_with({"consecutive_failures": 0})
     mock_supabase.table.return_value.update.return_value.eq.assert_called_with("id", "s1")
+
+
+def test_insert_audio_file_adds_feed_columns_only_when_set(client, mock_supabase):
+    insert = mock_supabase.table.return_value.insert
+    insert.return_value.execute.return_value.data = [{"id": "af"}]
+    base = dict(
+        radio_station_name="VOZ Media",
+        radio_station_code="VOZMEDIA",
+        location_state="Texas",
+        recorded_at="2026-12-10T10:00:00+00:00",
+        recording_day_of_week="Wednesday",
+        file_path="feeds/youtube/VOZMEDIA/x_00000.mp3",
+        file_size=10,
+    )
+    client.insert_audio_file(**base)
+    assert insert.call_args.args[0] == base
+    client.insert_audio_file(**base, source_id="s", feed_item_id="f", source_offset_seconds=0)
+    assert insert.call_args.args[0] == base | {"source_id": "s", "feed_item_id": "f", "source_offset_seconds": 0}
+
+
+def test_get_a_new_feed_item_and_reserve_it(client, mock_supabase):
+    mock_supabase.rpc.return_value.execute.return_value.data = {"item": {"id": "i"}, "source": {"id": "s"}}
+    assert client.get_a_new_feed_item_and_reserve_it() == {"item": {"id": "i"}, "source": {"id": "s"}}
+    mock_supabase.rpc.assert_called_with("fetch_a_new_feed_item_and_reserve_it")
+
+
+def test_feed_item_rpcs_and_updates(client, mock_supabase):
+    mock_supabase.rpc.return_value.execute.return_value.data = None
+    assert client.get_feed_sources_at_daily_cap() == []
+    client.sweep_stuck_feed_items()
+    mock_supabase.rpc.assert_called_with("sweep_stuck_feed_items")
+    client.update_feed_item("i", {"status": "downloaded"})
+    mock_supabase.table.assert_called_with("feed_items")
+    query = mock_supabase.table.return_value.select.return_value.eq.return_value
+    query.execute.return_value.data = [{"id": "af", "source_offset_seconds": 0}]
+    assert client.get_audio_files_for_feed_item("i") == [{"id": "af", "source_offset_seconds": 0}]
+    mock_supabase.table.return_value.select.assert_called_with("id, source_offset_seconds")

@@ -8,6 +8,7 @@ from processing_pipeline.stage_3 import in_depth_analysis
 from processing_pipeline.stage_5 import embedding
 from processing_pipeline.stage_4 import analysis_review
 from processing_pipeline.feed_poller import feed_poller
+from processing_pipeline.feed_downloader import feed_downloader
 load_dotenv()
 
 # Setup Sentry
@@ -103,5 +104,13 @@ if __name__ == "__main__":
                 parameters=dict(repeat=True),
             )
             serve(deployment, limit=1)
+        case "feed_downloader":
+            # Claims feed_items with FOR UPDATE SKIP LOCKED, so more runs can share the work (VER-522)
+            deployment = feed_downloader.to_deployment(
+                name="Feed Downloader",
+                concurrency_limit=2,
+                parameters=dict(repeat=True),
+            )
+            serve(deployment, limit=2)
         case _:
             raise ValueError(f"Invalid process group: {process_group}")

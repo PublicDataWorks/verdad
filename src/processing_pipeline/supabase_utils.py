@@ -157,22 +157,23 @@ class SupabaseClient:
         recording_day_of_week,
         file_path,
         file_size,
+        source_id=None,
+        feed_item_id=None,
+        source_offset_seconds=None,
     ):
-        response = (
-            self.client.table("audio_files")
-            .insert(
-                {
-                    "radio_station_name": radio_station_name,
-                    "radio_station_code": radio_station_code,
-                    "location_state": location_state,
-                    "recorded_at": recorded_at,
-                    "recording_day_of_week": recording_day_of_week,
-                    "file_path": file_path,
-                    "file_size": file_size,
-                }
-            )
-            .execute()
-        )
+        row = {
+            "radio_station_name": radio_station_name,
+            "radio_station_code": radio_station_code,
+            "location_state": location_state,
+            "recorded_at": recorded_at,
+            "recording_day_of_week": recording_day_of_week,
+            "file_path": file_path,
+            "file_size": file_size,
+        }
+        # Feed pieces only (VER-522): radio inserts stay unchanged, so they work before and after the migration
+        extra = {"source_id": source_id, "feed_item_id": feed_item_id, "source_offset_seconds": source_offset_seconds}
+        row |= {key: value for key, value in extra.items() if value is not None}
+        response = self.client.table("audio_files").insert(row).execute()
         return response.data[0]
 
     def get_enabled_feed_sources(self, types):
@@ -197,6 +198,28 @@ class SupabaseClient:
 
     def update_source(self, id, fields):
         return self.client.table("sources").update(fields).eq("id", id).execute().data
+
+    def get_a_new_feed_item_and_reserve_it(self):
+        """{"item": feed_items row, "source": sources row}, or None when nothing is claimable (VER-522)."""
+        return self._reserve_work("fetch_a_new_feed_item_and_reserve_it")
+
+    def update_feed_item(self, id, fields):
+        return self.client.table("feed_items").update(fields).eq("id", id).execute().data
+
+    def sweep_stuck_feed_items(self):
+        return self.client.rpc("sweep_stuck_feed_items").execute().data
+
+    def get_feed_sources_at_daily_cap(self):
+        return self.client.rpc("feed_sources_at_daily_cap").execute().data or []
+
+    def get_audio_files_for_feed_item(self, feed_item_id):
+        response = (
+            self.client.table("audio_files")
+            .select("id, source_offset_seconds")
+            .eq("feed_item_id", feed_item_id)
+            .execute()
+        )
+        return response.data or []
 
     def get_active_prompt(self, stage: PromptStage, sub_stage: StrEnum | None = None):
         query = (
