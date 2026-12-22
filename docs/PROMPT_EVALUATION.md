@@ -130,8 +130,8 @@ on disk (`follow` then needs the Stage 3 environment, `STAGE3_PREFETCH_SOURCES=t
 
 A restart with the same run id resumes: clips already stored are never run again, `--hours` counts
 from the first start, and the stored header wins (other arms, text arms, prompts, runs, margins or
-pause rule are refused; use a new run id). Never run two Machines on one run id: the launcher refuses a run id
-that already has one, so resume with `fly machine start <id>`.
+pause rule are refused; use a new run id). Never run two Machines on one run id: the launcher
+refuses a run id that already has one, so resume with `fly machine start <id>`.
 
 Options of `follow`: `--hours` (48), `--runs` per arm and clip (2), `--max-in-flight` analyses (12),
 `--max-clips` (stop when the run holds that many), `--margin-high` (6.0), `--margin-feed` (2.5),
@@ -187,9 +187,10 @@ double from 1 January 2027. A third arm adds half. A 5-clip check (`--max-clips 
 
 ### Store layout
 
-`header.json` (rules, arms with a hash of each prompt set, git sha), `health.jsonl` (one reading per
-line) and `clips/<snippet id>.jsonl`: one `clip` line (weight, production's Stage 3 score, recording
-time, station, language, pre-fetched source count, Stage 1 excerpt, git sha, start and end), then
+`header.json` (rules, arms with a hash of each prompt set, the text arms if any, git sha),
+`health.jsonl` (one reading per line) and `clips/<snippet id>.jsonl`: one `clip` line (weight,
+production's Stage 3 score, recording time, station, language, pre-fetched source count, Stage 1
+excerpt, git sha, start and end; in a run with a text arm also the transcript and its engine), then
 one `run` line per analysis
 (arm, run, ok or error, score after and before the evidence gate, verification status, gate
 reasons, schema check, whether the model wrote its own top-level transcription, attempts, seconds,
