@@ -29,6 +29,7 @@ from dotenv import load_dotenv
 from google import genai
 from google.genai.types import Content, Part
 from pydantic import ValidationError
+from pydub import AudioSegment
 
 load_dotenv()  # before the pipeline imports: web_tools reads SEARXNG_URL when it loads
 # The Stage 3 helpers are Prefect tasks in production; run them as plain functions here.
@@ -42,7 +43,6 @@ from processing_pipeline.model_config import (  # noqa: E402
     stage3_prefetch_sources,
     stage3_prompt_cache,
 )
-from processing_pipeline.stage_2.tasks import convert_formatted_time_str_to_seconds  # noqa: E402
 from processing_pipeline.stage_3 import executors, tasks, web_tools  # noqa: E402
 from processing_pipeline.stage_3.models import Stage3Output  # noqa: E402
 from processing_pipeline.supabase_utils import SupabaseClient  # noqa: E402
@@ -159,7 +159,7 @@ def clip_text(words: list[dict], offset_s: float, duration_s: float) -> str:
     )
 
 
-def clip_transcript(supabase: SupabaseClient, snippet: dict) -> tuple[str, str | None]:
+def clip_transcript(supabase: SupabaseClient, snippet: dict, audio: str) -> tuple[str, str | None]:
     """The clip's text cut from its recording's Stage 1 words, and who transcribed it."""
     row = supabase.get_snippet_by_id(
         snippet["id"], select="stage_1_llm_response(timestamped_transcription, transcriptor)"
@@ -172,7 +172,7 @@ def clip_transcript(supabase: SupabaseClient, snippet: dict) -> tuple[str, str |
     text = clip_text(
         (stage_1.get("timestamped_transcription") or {}).get("words") or [],
         offset.total_seconds(),
-        convert_formatted_time_str_to_seconds(snippet["duration"]),
+        len(AudioSegment.from_file(audio)) / 1000,  # the stored duration is rounded to whole seconds
     )
     if not text:
         raise ValueError(f"no Stage 1 transcript words inside clip {snippet['id']}")
@@ -394,7 +394,7 @@ async def run_clip(
     try:
         transcript = transcriptor = None
         if text:  # before get_metadata rewrites audio_file.recorded_at
-            transcript, transcriptor = await asyncio.to_thread(clip_transcript, data_source.supabase, snippet)
+            transcript, transcriptor = await asyncio.to_thread(clip_transcript, data_source.supabase, snippet, audio)
         sources = await tasks.prefetch_sources(snippet)  # before get_metadata drops the Stage 1 explanation
         metadata = tasks.get_metadata(snippet)
         run_rows = await asyncio.gather(

@@ -1078,25 +1078,43 @@ def stage_1_text(words=WORDS, transcriptor="faster-whisper-large-v3"):
 
 
 def text_snippet():
-    # The clip starts 100 s into its recording and is 70 s long.
+    # The clip starts 100 s into its recording.
     snippet = full_snippet()
     snippet["audio_file"]["recorded_at"] = "2026-12-10T10:28:20Z"
-    return snippet | {"duration": "00:01:10"}
+    return snippet
 
 
-def test_clip_transcript_cuts_the_stage_1_words_at_the_clips_place_in_the_recording():
+@pytest.fixture
+def clip_audio(monkeypatch):
+    """Sets the decoded length of the clip's audio in ms; 70 s until a test sets another."""
+
+    def set_ms(ms):
+        monkeypatch.setattr(bar.AudioSegment, "from_file", lambda path: range(ms))
+
+    set_ms(70_000)
+    return set_ms
+
+
+def test_clip_transcript_cuts_the_stage_1_words_at_the_clips_place_in_the_recording(clip_audio):
     supabase = TranscriptSupabase(stage_1_text())
-    assert bar.clip_transcript(supabase, text_snippet()) == (
+    assert bar.clip_transcript(supabase, text_snippet(), "clip.mp3") == (
         "[00:00] El gobierno\n[00:20] oculta\n[01:00] cifras",
         "faster-whisper-large-v3",
     )
     assert supabase.asked == [("clip-1", "stage_1_llm_response(timestamped_transcription, transcriptor)")]
 
 
+def test_clip_transcript_ends_where_the_audio_ends_not_at_the_rounded_stored_duration(clip_audio):
+    clip_audio(70_400)
+    snippet = text_snippet() | {"duration": "00:01:10"}
+    text, _ = bar.clip_transcript(TranscriptSupabase(stage_1_text()), snippet, "clip.mp3")
+    assert text.endswith("[01:00] cifras después")
+
+
 @pytest.mark.parametrize("stage_1", [None, {"transcriptor": "w", "timestamped_transcription": None}, stage_1_text([])])
-def test_clip_transcript_refuses_a_clip_without_words(stage_1):
+def test_clip_transcript_refuses_a_clip_without_words(stage_1, clip_audio):
     with pytest.raises(ValueError, match="transcript"):
-        bar.clip_transcript(TranscriptSupabase(stage_1), text_snippet())
+        bar.clip_transcript(TranscriptSupabase(stage_1), text_snippet(), "clip.mp3")
 
 
 TEXT_ARMS = [*ARMS, bar.Arm("text", {"id": "pv3"}, text=True)]
@@ -1110,7 +1128,9 @@ def run_text_clip(tmp_path, stage_1):
     return rows, client
 
 
-def test_run_clip_gives_a_text_arm_the_transcript_and_every_other_arm_the_audio(stage3, tmp_path, monkeypatch):
+def test_run_clip_gives_a_text_arm_the_transcript_and_every_other_arm_the_audio(
+    stage3, tmp_path, monkeypatch, clip_audio
+):
     clients = []
     analyze = bar.tasks.analyze_with_fallback
 
@@ -1132,7 +1152,7 @@ def test_run_clip_gives_a_text_arm_the_transcript_and_every_other_arm_the_audio(
     )
 
 
-def test_run_clip_runs_no_arm_and_pays_no_prefetch_for_a_clip_without_a_transcript(stage3, tmp_path):
+def test_run_clip_runs_no_arm_and_pays_no_prefetch_for_a_clip_without_a_transcript(stage3, tmp_path, clip_audio):
     with pytest.raises(ValueError, match="transcript"):
         run_text_clip(tmp_path, None)
     assert stage3.prefetches == 0 and stage3.analyses == []
