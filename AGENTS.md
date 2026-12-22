@@ -13,7 +13,7 @@ mis/disinformation. Results land in Supabase (Postgres + pgvector) and are revie
   `flows.py` = Prefect flow (loop that fetches work from Supabase), `tasks.py` = steps, `executors.py` =
   the LLM call. Stage 4 is `executor.py` + `agents.py` (Google ADK agent pipeline) and stage 2 has no executor.
 - `src/processing_pipeline/main.py`: production entrypoint. Reads `FLY_PROCESS_GROUP` and `serve()`s the matching
-  Prefect deployment (`fly.processing_worker.toml` `[processes]` lists the 11 valid values). With no value it raises.
+  Prefect deployment (`fly.processing_worker.toml` `[processes]` lists the 12 valid values). With no value it raises.
 - `src/recording.py` (ffmpeg stream recorders) and `src/generic_recording.py` + `src/radiostations/` (Selenium/Chrome
   recorders for six web-only stations). Same `FLY_PROCESS_GROUP` dispatch.
 - `config/stations.yaml` + `src/stations.py`: the station list and its loader/validator (`load_stations`,

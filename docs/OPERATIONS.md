@@ -8,7 +8,7 @@ Items marked **unknown** are not recorded anywhere in the repo; ask a maintainer
 | Fly app (config) | Dockerfile | Entrypoint | Process groups (`FLY_PROCESS_GROUP`) |
 |---|---|---|---|
 | `prefect` (`fly.prefect.toml`) | `Dockerfile.prefect` (prefecthq/prefect:3.4.24-python3.11 + supercronic + flyctl) | `server`: `scripts/start_prefect_server.sh` (port 4200, health `/api/health`); `cron`: `scripts/start_cron.sh` | `server`, `cron` |
-| `processing-worker` (`fly.processing_worker.toml`) | `Dockerfile.processing_worker` (python3.12 + node22 + ffmpeg + `@google/gemini-cli@0.20.0`) | `scripts/trigger_processing_worker.sh` -> waits for `https://prefect.fly.dev/api/health` -> `python src/processing_pipeline/main.py` | `initial_disinformation_detection`, `initial_disinformation_detection_2`, `audio_clipping`, `in_depth_analysis`, `regenerate_timestamped_transcript`, `redo_main_detection`, `undo_disinformation_detection`, `undo_audio_clipping`, `analysis_review`, `analysis_review_2`, `embedding` |
+| `processing-worker` (`fly.processing_worker.toml`) | `Dockerfile.processing_worker` (python3.12 + node22 + ffmpeg + `@google/gemini-cli@0.20.0`) | `scripts/trigger_processing_worker.sh` -> waits for `https://prefect.fly.dev/api/health` -> `python src/processing_pipeline/main.py` | `initial_disinformation_detection`, `initial_disinformation_detection_2`, `audio_clipping`, `in_depth_analysis`, `regenerate_timestamped_transcript`, `redo_main_detection`, `undo_disinformation_detection`, `undo_audio_clipping`, `analysis_review`, `analysis_review_2`, `embedding`, `feed_poller` |
 | `recording-worker` (`fly.recording_worker.toml`) | `Dockerfile.recording_worker` (python:3.12-slim + ffmpeg) | `scripts/recording.sh` -> `python src/recording.py` | `max_recorder` (`recorder: max` stations, currently 34 enabled, 8 GB), `lite_recorder` (`recorder: lite`, currently 14 enabled, 6 GB) |
 | `generic-recording-worker` (`fly.generic_recording_worker.toml`) | `Dockerfile.generic_recording_worker` (ubuntu + Chrome + pulseaudio) | `scripts/generic_recording.sh` -> `python src/generic_recording.py` | `radio_khot`, `radio_kisf`, `radio_krgt`, `radio_wkaq`, `radio_wado`, `radio_waqi` (one machine each; the `process_group` of each `recorder: generic` station in `config/stations.yaml`) |
 | `verdad-searxng` (`fly.searxng.toml`) | `Dockerfile.searxng` (searxng/searxng:2026.9.20 + `searxng/config/settings.yml`) | image default | none; serves `https://verdad-searxng.fly.dev` used via `SEARXNG_URL` (stage 3 tools, stage 4 MCP) |
@@ -362,6 +362,25 @@ WHERE status = 'Held' AND radio_station_code = 'WWFE - 670 AM' AND recorded_at >
   `DROP TRIGGER snippets_station_hold ON snippets; DROP FUNCTION snippets_station_hold();` and
   `ALTER TABLE station_priority DROP COLUMN stage3_hold, DROP COLUMN stage3_keep_one_in;`. The enum value `Held`
   stays; Postgres cannot drop it.
+
+## YouTube and podcast feeds
+
+Feed sources are rows in `sources` with `type` `youtube` or `podcast` (schema: migration
+`20260917034500_sources_feed_items.sql`). Radio does not use this path yet.
+
+- **Poller** (`feed_poller` process group, deployment `Feed Poller/Feed Poller`, VER-333): one loop for every
+  enabled feed source. Each cycle (60 s) it polls the sources whose `poll_interval_seconds` has passed since
+  `last_polled_at`, fetches each URL in `feed_urls`, and inserts one `feed_items` row per video or episode
+  (`ON CONFLICT (source_id, external_item_id) DO NOTHING`, so re-polling is free). Items published more than
+  `metadata.poll_max_age_days` (default 7) before their first poll are inserted as `skipped`; history is the
+  backfill's job. On success it sets `last_success_at` and resets `consecutive_failures`; on failure it
+  increments them, stores `last_error`, and waits `poll_interval_seconds * 2^failures` (capped at 6 h) before
+  the next try. One failing source never stops the others.
+- A YouTube source has two feed URLs: `UULF<channel>` (uploads without Shorts) and `UULV<channel>` (livestream
+  recordings). The native feed holds 15 entries, is not date-ordered, and has no duration
+  (VER-331), so items are deduped by video id and durations come from the downloader.
+- Switch a source on or off with `update sources set enabled = ... where id = ...` (needs a human, like any
+  production write). The poller picks it up on its next cycle.
 
 ## Switching models
 
