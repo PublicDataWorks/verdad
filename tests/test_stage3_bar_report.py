@@ -188,6 +188,13 @@ def test_render_names_each_arm_and_its_verdict():
     assert "h1" in text and "abc1234" in text
 
 
+def test_render_marks_the_arms_that_read_the_transcript():
+    rows = rows_for(steady_clips(b2=lambda i, high: [87, 87], worse=lambda i, high: [50, 50]))
+    text = r.render(HEADER | {"text_arms": ["b2"]}, rows)
+    assert "baseline `h0`, b2 `h1` (transcript, no audio), worse `h2`" in text
+    assert "no audio" not in r.render(HEADER, rows)
+
+
 def test_render_uses_header_margins():
     rows = rows_for(steady_clips(b2=flipped))
     assert "Verdict: OPEN" in section(r.render(HEADER, rows), "b2")

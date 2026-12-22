@@ -472,10 +472,14 @@ def render(header: dict, rows: list[dict]) -> str:
     by_weight = Counter(row["weight"] for row in clips)
     outage_clips = sum(1 for row in clips if row.get("outage"))
     engines_down = header.get("engines_down", {})
+    text_arms = header.get("text_arms", ())
     lines += [
         f"- Started: {header.get('started_at', '')} | git sha: {header.get('git_sha', '')}",
         "- Arms (prompt hash): "
-        + ", ".join(f"{name} `{digest}`" for name, digest in (header.get("arms") or {}).items()),
+        + ", ".join(
+            f"{name} `{digest}`" + (" (transcript, no audio)" if name in text_arms else "")
+            for name, digest in (header.get("arms") or {}).items()
+        ),
         f"- Rules, fixed in the run header: pick line {rule['pick_line']}, feed line {rule['feed_line']}, margins "
         f"±{rule['margin_high']} and ±{rule['margin_feed']} points, fail level {rule['fail_level']:.0%}, pass level "
         f"{rule['pass_level']:.0%}, failure gap {rule['failure_gap']} points, void gap {rule['void_gap']} points",
