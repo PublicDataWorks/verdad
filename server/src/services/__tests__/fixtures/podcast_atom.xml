@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom" xml:lang="ar">
+ <title>صوت الجالية</title>
+ <link rel="alternate" href="https://example.org/sawt"/>
+ <entry><title>الحلقة ٣</title><updated>2026-12-10T08:00:00Z</updated></entry>
+ <entry><title>الحلقة ٢</title><updated>2026-12-09T08:00:00Z</updated></entry>
+</feed>
