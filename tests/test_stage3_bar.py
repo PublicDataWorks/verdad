@@ -6,10 +6,11 @@ import os
 import uuid
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from botocore.exceptions import ClientError
-from google.genai.types import FunctionDeclaration
+from google.genai.types import Content, FunctionDeclaration
 
 from processing_pipeline.constants import review_threshold
 from processing_pipeline.gemini_retry import GEMINI_HTTP_OPTIONS
@@ -1043,3 +1044,184 @@ def test_searxng_unresponsive_reports_a_failed_probe_only_after_three_tries(monk
     assert asyncio.run(bar.searxng_unresponsive()) == {"brave"} and len(requests) == 3
     monkeypatch.setattr(bar, "aiohttp", fake_aiohttp(payload, [RuntimeError("502")] * 3, requests))
     assert asyncio.run(bar.searxng_unresponsive()) == {"probe-failed"} and len(requests) == 6
+
+
+WORDS = [
+    {"start": 99.9, "end": 100.2, "text": "antes"},
+    {"start": 100.0, "end": 100.4, "text": "El"},
+    {"start": 119.9, "end": 120.3, "text": "gobierno"},
+    {"start": 120.0, "end": 120.5, "text": "oculta"},
+    {"start": 165.2, "end": 165.9, "text": "cifras"},
+    {"start": 170.0, "end": 170.4, "text": "después"},
+]
+
+
+def test_clip_text_keeps_the_words_inside_the_clip_timed_from_its_start():
+    assert bar.clip_text(WORDS, 100.0, 70.0) == "[00:00] El gobierno\n[00:20] oculta\n[01:00] cifras"
+    assert bar.clip_text(WORDS, 500.0, 70.0) == ""
+
+
+class TranscriptSupabase:
+    def __init__(self, stage_1):
+        self.stage_1, self.asked = stage_1, []
+
+    def get_snippet_by_id(self, id, select="*"):
+        self.asked.append((id, select))
+        return {"stage_1_llm_response": self.stage_1}
+
+
+def stage_1_text(words=WORDS, transcriptor="faster-whisper-large-v3"):
+    return {
+        "transcriptor": transcriptor,
+        "timestamped_transcription": {"timestamped_transcription": "", "words": words},
+    }
+
+
+def text_snippet():
+    # The clip starts 100 s into its recording and is 70 s long.
+    snippet = full_snippet()
+    snippet["audio_file"]["recorded_at"] = "2026-12-10T10:28:20Z"
+    return snippet | {"duration": "00:01:10"}
+
+
+def test_clip_transcript_cuts_the_stage_1_words_at_the_clips_place_in_the_recording():
+    supabase = TranscriptSupabase(stage_1_text())
+    assert bar.clip_transcript(supabase, text_snippet()) == (
+        "[00:00] El gobierno\n[00:20] oculta\n[01:00] cifras",
+        "faster-whisper-large-v3",
+    )
+    assert supabase.asked == [("clip-1", "stage_1_llm_response(timestamped_transcription, transcriptor)")]
+
+
+@pytest.mark.parametrize("stage_1", [None, {"transcriptor": "w", "timestamped_transcription": None}, stage_1_text([])])
+def test_clip_transcript_refuses_a_clip_without_words(stage_1):
+    with pytest.raises(ValueError, match="transcript"):
+        bar.clip_transcript(TranscriptSupabase(stage_1), text_snippet())
+
+
+TEXT_ARMS = [*ARMS, bar.Arm("text", {"id": "pv3"}, text=True)]
+
+
+def run_text_clip(tmp_path, stage_1):
+    source = FakeSource()
+    source.supabase = TranscriptSupabase(stage_1)
+    client = object()
+    rows = asyncio.run(bar.run_clip(text_snippet(), 1, TEXT_ARMS, 1, client, source, str(tmp_path), NOW))
+    return rows, client
+
+
+def test_run_clip_gives_a_text_arm_the_transcript_and_every_other_arm_the_audio(stage3, tmp_path, monkeypatch):
+    clients = []
+    analyze = bar.tasks.analyze_with_fallback
+
+    async def spy(client, *args):
+        clients.append(client)
+        return await analyze(client, *args)
+
+    monkeypatch.setattr(bar.tasks, "analyze_with_fallback", spy)
+    rows, client = run_text_clip(tmp_path, stage_1_text())
+    assert clients[:2] == [client, client] and isinstance(clients[2], bar.TextClient)
+    assert clients[2].transcript == "[00:00] El gobierno\n[00:20] oculta\n[01:00] cifras"
+    assert (rows[0]["transcriptor"], rows[0]["transcript"]) == ("faster-whisper-large-v3", clients[2].transcript)
+    assert bar._slim(rows[0])["transcriptor"] and "transcript" not in bar._slim(rows[0])
+    assert [(row["arm"], row["ok"]) for row in rows[1:]] == [("baseline", True), ("b2", True), ("text", True)]
+    assert len({id(call["metadata"]) for call in stage3.analyses}) == 3
+    assert all(
+        call["metadata"]["additional_info"]["recorded_at_iso"] == "2026-12-10T10:30:00+00:00"
+        for call in stage3.analyses
+    )
+
+
+def test_run_clip_runs_no_arm_and_pays_no_prefetch_for_a_clip_without_a_transcript(stage3, tmp_path):
+    with pytest.raises(ValueError, match="transcript"):
+        run_text_clip(tmp_path, None)
+    assert stage3.prefetches == 0 and stage3.analyses == []
+
+
+def test_run_clip_without_a_text_arm_reads_no_transcript(stage3, tmp_path):
+    rows, _ = run_clip(tmp_path)  # FakeSource.supabase is None: a read would raise
+    assert "transcriptor" not in rows[0]
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_text_client_runs_the_production_executor_without_an_upload_and_with_the_transcript_for_the_audio(
+    cached, monkeypatch, fake_tools
+):
+    monkeypatch.setattr(executors.prompt_cache, "_CACHES", {})
+    inner = Mock()
+    inner.caches.list.return_value = []
+    inner.caches.create.return_value.name = "caches/x"
+    search = SimpleNamespace(name="searxng_web_search", args={"query": "q"})
+    inner.aio.models.generate_content = AsyncMock(
+        side_effect=[
+            Mock(usage_metadata=None, candidates=[Mock(content=Mock(parts=[Mock(function_call=search)]))]),
+            Mock(
+                text=json.dumps(valid_response()),
+                usage_metadata=None,
+                candidates=[Mock(content=Mock(parts=[]), finish_reason=None)],
+            ),
+        ]
+    )
+    sources = [{"title": "a", "url": "https://a.example", "excerpts": ["e"]}]
+    result = asyncio.run(
+        executors.Stage3Executor.run_async(
+            gemini_client=bar.TextClient(inner, "[00:00] El gobierno"),
+            model_name=stage3_main_model(),
+            audio_file="clip.mp3",
+            metadata={"additional_info": {"recorded_at_iso": "2026-12-10T10:30:00+00:00"}},
+            prompt_version=ACTIVE_PROMPT,
+            prefetched_sources=sources,
+            cache_prompt=cached,
+        )
+    )
+    assert result["response"]["confidence_scores"]["verification_status"] == "verified_false"
+    inner.files.upload.assert_not_called()
+    inner.files.delete.assert_not_called()
+    first, second = (call.kwargs for call in inner.aio.models.generate_content.await_args_list)
+    for request in (first, second):
+        parts = [part for content in request["contents"] if isinstance(content, Content) for part in content.parts]
+        assert not any(part.file_data for part in parts)
+        assert [part.text for part in parts].count(bar.TRANSCRIPT_HEADER + "[00:00] El gobierno") == 1
+    (content,) = first["contents"]
+    assert content.parts[0].text.startswith(("\n\n" if cached else "u\n\n") + "## Snippet Data")
+    assert content.parts[1].text == bar.TRANSCRIPT_HEADER + "[00:00] El gobierno"
+    assert content.parts[2].text.startswith(executors.PREFETCHED_SOURCES_HEADER)
+    assert first["config"].cached_content == ("caches/x" if cached else None)
+    assert inner.caches.create.call_count == cached
+
+
+def test_text_client_leaves_other_requests_and_the_rest_of_the_client_alone():
+    inner = Mock()
+    inner.aio.models.generate_content = AsyncMock(return_value="answer")
+    client = bar.TextClient(inner, "t")
+    assert asyncio.run(client.aio.models.generate_content(model="m", contents=["restructure"], config=None)) == "answer"
+    assert inner.aio.models.generate_content.await_args.kwargs == {
+        "model": "m",
+        "contents": ["restructure"],
+        "config": None,
+    }
+    assert client.caches is inner.caches
+
+
+def test_build_arms_marks_the_text_arms_and_rejects_a_name_that_is_no_candidate(monkeypatch):
+    monkeypatch.setattr(bar, "load_candidate_from_dir", lambda d: {"id": f"tree:{d}"})
+
+    def build(*argv):
+        return bar.build_arms(
+            bar.build_parser().parse_args(["follow", "--run-id", "t", "--store", "s", *argv]), FakeSource()
+        )
+
+    arms = build("--arm", "b2=prompts", "--arm", "text=candidates/text", "--text-arm", "text")
+    assert [(arm.name, arm.text) for arm in arms] == [("baseline", False), ("b2", False), ("text", True)]
+    for bad in ("baseline", "other"):
+        with pytest.raises(ValueError, match="--text-arm"):
+            build("--arm", "b2=prompts", "--text-arm", bad)
+
+
+def test_follow_writes_the_text_arms_into_the_header_and_refuses_a_restart_under_others(follower):
+    follower.feed = [polled("a"), polled("b")]
+    assert follower.run(*AA, "--text-arm", "aa", "--max-clips", "1") == 0
+    header = json.loads(follower.store.get("header.json"))
+    assert header["text_arms"] == ["aa"] and header["arms"]["aa"] != header["arms"]["baseline"]
+    assert follower.run(*AA) == 2
+    assert follower.ran == ["a"]

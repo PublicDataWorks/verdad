@@ -21,11 +21,13 @@ from collections import Counter
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import aiohttp
 from botocore.exceptions import ClientError
 from dotenv import load_dotenv
 from google import genai
+from google.genai.types import Content, Part
 from pydantic import ValidationError
 
 load_dotenv()  # before the pipeline imports: web_tools reads SEARXNG_URL when it loads
@@ -40,6 +42,7 @@ from processing_pipeline.model_config import (  # noqa: E402
     stage3_prefetch_sources,
     stage3_prompt_cache,
 )
+from processing_pipeline.stage_2.tasks import convert_formatted_time_str_to_seconds  # noqa: E402
 from processing_pipeline.stage_3 import executors, tasks, web_tools  # noqa: E402
 from processing_pipeline.stage_3.models import Stage3Output  # noqa: E402
 from processing_pipeline.supabase_utils import SupabaseClient  # noqa: E402
@@ -64,6 +67,13 @@ REFUSED, ENDED_EARLY = 2, 3
 STORE_RETRY_S = (30, 120, 300)
 PROMPT_FIELDS = ("system_instruction", "user_prompt", "output_schema")
 CACHED_INPUT_SHARE = 0.1
+TEXT_WINDOW_S = 20  # Stage 1's line length
+TEXT_URI = "bar://clip-transcript"
+TRANSCRIPT_HEADER = (
+    "## Transcript of the audio clip\n\n"
+    "The audio is not attached. This is the machine transcript of the whole clip; each line starts with its time "
+    "from the start of the clip.\n\n"
+)
 
 
 def pick_weight(snippet_id: str, prod_overall: float) -> int:
@@ -133,6 +143,77 @@ def poll(supabase: SupabaseClient, active_prompt_id: str, seen: set[str], now: d
 class Arm:
     name: str
     prompt_version: dict
+    text: bool = False  # the model reads the clip's Stage 1 transcript, no audio
+
+
+def clip_text(words: list[dict], offset_s: float, duration_s: float) -> str:
+    """The words that start inside the clip, as Stage 1's ``[MM:SS] text`` lines timed from the clip's start."""
+    lines: dict[int, list[str]] = {}
+    for word in words:
+        at = word["start"] - offset_s
+        if 0 <= at < duration_s:
+            lines.setdefault(int(at // TEXT_WINDOW_S), []).append(word["text"])
+    return "\n".join(
+        f"[{window * TEXT_WINDOW_S // 60:02}:{window * TEXT_WINDOW_S % 60:02}] {' '.join(texts)}"
+        for window, texts in sorted(lines.items())
+    )
+
+
+def clip_transcript(supabase: SupabaseClient, snippet: dict) -> tuple[str, str | None]:
+    """The clip's text cut from its recording's Stage 1 words, and who transcribed it."""
+    row = supabase.get_snippet_by_id(
+        snippet["id"], select="stage_1_llm_response(timestamped_transcription, transcriptor)"
+    )
+    stage_1 = (row or {}).get("stage_1_llm_response") or {}
+    # Stage 2 stores the clip's start as its recorded_at.
+    offset = datetime.fromisoformat(snippet["recorded_at"]) - datetime.fromisoformat(
+        snippet["audio_file"]["recorded_at"]
+    )
+    text = clip_text(
+        (stage_1.get("timestamped_transcription") or {}).get("words") or [],
+        offset.total_seconds(),
+        convert_formatted_time_str_to_seconds(snippet["duration"]),
+    )
+    if not text:
+        raise ValueError(f"no Stage 1 transcript words inside clip {snippet['id']}")
+    return text, stage_1.get("transcriptor")
+
+
+class _NoUpload:
+    def upload(self, file):
+        return SimpleNamespace(
+            name=TEXT_URI, uri=TEXT_URI, mime_type="text/plain", state=SimpleNamespace(name="ACTIVE")
+        )
+
+    def delete(self, name):
+        pass
+
+
+class TextClient:
+    """A Gemini client for a text arm: Stage3Executor runs as it is, the transcript goes where it puts the audio."""
+
+    def __init__(self, client, transcript: str):
+        self._client, self.transcript = client, transcript
+        self.files = _NoUpload()
+        self.aio = SimpleNamespace(models=SimpleNamespace(generate_content=self._generate_content))
+
+    def __getattr__(self, name):
+        return getattr(self._client, name)
+
+    def _swap(self, content):
+        if not isinstance(content, Content) or not any(_is_clip(part) for part in content.parts or []):
+            return content
+        text = Part.from_text(text=TRANSCRIPT_HEADER + self.transcript)
+        return content.model_copy(update={"parts": [text if _is_clip(part) else part for part in content.parts]})
+
+    async def _generate_content(self, *, model, contents, config):
+        return await self._client.aio.models.generate_content(
+            model=model, contents=[self._swap(content) for content in contents], config=config
+        )
+
+
+def _is_clip(part) -> bool:
+    return bool(part.file_data) and part.file_data.file_uri == TEXT_URI
 
 
 # The tool calls of the run in progress; every run is its own asyncio task, so each sees its own list.
@@ -237,13 +318,24 @@ FAILED = {
 }
 
 
-async def _run(arm: Arm, index: int, row: dict, gemini_client, audio: str, metadata: dict, sources, now: datetime):
+async def _run(
+    arm: Arm,
+    index: int,
+    row: dict,
+    gemini_client,
+    audio: str,
+    metadata: dict,
+    sources,
+    now: datetime,
+    transcript: str | None,
+):
     calls: list[dict] = []
     own_text: list[bool] = []
     _TOOL_CALLS.set(calls)
     _OWN_TEXT.set(own_text)
     attempts = 0
     cache_prompt = stage3_prompt_cache()
+    client = TextClient(gemini_client, transcript) if arm.text else gemini_client
 
     async def attempt():
         nonlocal attempts
@@ -252,7 +344,7 @@ async def _run(arm: Arm, index: int, row: dict, gemini_client, audio: str, metad
         own_text.clear()
         # Production's entry, standard tier: Flex would let the arms of a clip drift apart in time.
         return await tasks.analyze_with_fallback(
-            gemini_client,
+            client,
             audio,
             copy.deepcopy(metadata),
             arm.prompt_version,
@@ -297,13 +389,17 @@ async def run_clip(
         "age_h": round((now - recorded_at).total_seconds() / 3600, 2),
         "started_at": now.isoformat(),
     }
+    text = any(arm.text for arm in arms)
     audio = await asyncio.to_thread(data_source.download_audio, snippet, workdir)
     try:
+        transcript = transcriptor = None
+        if text:  # before get_metadata rewrites audio_file.recorded_at
+            transcript, transcriptor = await asyncio.to_thread(clip_transcript, data_source.supabase, snippet)
         sources = await tasks.prefetch_sources(snippet)  # before get_metadata drops the Stage 1 explanation
         metadata = tasks.get_metadata(snippet)
         run_rows = await asyncio.gather(
             *(
-                _run(arm, index, row, gemini_client, audio, metadata, sources, now)
+                _run(arm, index, row, gemini_client, audio, metadata, sources, now, transcript)
                 for arm in arms
                 for index in range(runs)
             )
@@ -321,6 +417,8 @@ async def run_clip(
         "language": _language(snippet),
         "prefetched": len(sources or []),
     }
+    if text:
+        clip |= {"transcriptor": transcriptor, "transcript": transcript}
     return [clip, *run_rows]
 
 
@@ -413,7 +511,11 @@ def build_arms(args, data_source) -> list[Arm]:
         name, _, source = spec.partition("=")
         if not name or not source or name in {arm.name for arm in arms}:
             raise ValueError(f"bad --arm {spec!r}: NAME=DIR or NAME=active, each name once, never '{BASELINE}'")
-        arms.append(Arm(name, active if source == "active" else load_candidate_from_dir(source)))
+        text = name in args.text_arm
+        arms.append(Arm(name, active if source == "active" else load_candidate_from_dir(source), text))
+    unknown = set(args.text_arm) - {arm.name for arm in arms[1:]}
+    if unknown:
+        raise ValueError(f"bad --text-arm {sorted(unknown)}: name an arm given with --arm")
     return arms
 
 
@@ -439,13 +541,14 @@ def _git_sha() -> str:
     return git.stdout.strip()
 
 
-def _prompt_hash(prompt_version: dict) -> str:
-    fields = {name: prompt_version.get(name) for name in PROMPT_FIELDS}
+def _prompt_hash(arm: Arm) -> str:
+    fields = {name: arm.prompt_version.get(name) for name in PROMPT_FIELDS} | ({"input": "text"} if arm.text else {})
     return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:16]
 
 
 def _header(args, arms: list[Arm], now: datetime, git_sha: str) -> dict:
-    return DEFAULT_RULES | {
+    text_arms = [arm.name for arm in arms if arm.text]
+    header = DEFAULT_RULES | {
         "run_id": args.run_id,
         "git_sha": git_sha,
         "started_at": now.isoformat(),
@@ -456,9 +559,11 @@ def _header(args, arms: list[Arm], now: datetime, git_sha: str) -> dict:
         "pause_engines": list(PAUSE_ENGINES),
         "poll_s": POLL_S,
         "model": stage3_main_model(),
-        "arms": {arm.name: _prompt_hash(arm.prompt_version) for arm in arms},
+        "arms": {arm.name: _prompt_hash(arm) for arm in arms},
         "prompts": {arm.name: describe_prompt(arm.prompt_version) for arm in arms},
     }
+    # No key without a text arm: a run started before text arms must still resume.
+    return header | ({"text_arms": text_arms} if text_arms else {})
 
 
 def _open_run(store, header: dict) -> dict:
@@ -613,9 +718,11 @@ def _answer_facts(response) -> dict:
 
 
 def _slim(row: dict) -> dict:
-    """A row without what the report does not read: answers (three facts stay), grounding, excerpts, tool results."""
+    """A row without what the report does not read: answers (three facts stay), grounding, texts, tool results."""
     facts = _answer_facts(row["response"]) if "response" in row else {}
-    row = {key: value for key, value in row.items() if key not in ("response", "grounding", "excerpt")} | facts
+    row = {
+        key: value for key, value in row.items() if key not in ("response", "grounding", "excerpt", "transcript")
+    } | facts
     if row.get("tool_calls"):
         row["tool_calls"] = [
             {"tool": call["tool"]}
@@ -661,6 +768,9 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--store", required=True, help="'r2' (bar/<run id>/ in the bucket) or a local folder")
     follow_cmd.add_argument(
         "--arm", action="append", required=True, metavar="NAME=DIR", help="a prompts folder, or NAME=active for an A/A"
+    )
+    follow_cmd.add_argument(
+        "--text-arm", action="append", default=[], metavar="NAME", help="an arm that reads the transcript, no audio"
     )
     follow_cmd.add_argument("--hours", type=float, default=48.0, help="stop picking this long after the first start")
     follow_cmd.add_argument("--runs", type=_count, default=RUNS, help="analyses per arm and clip")
