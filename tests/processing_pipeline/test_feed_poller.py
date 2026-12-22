@@ -5,7 +5,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 import requests
 
-from processing_pipeline.feed_poller import feed_poller
+from processing_pipeline.feed_poller import feed_backfill, feed_poller
 from processing_pipeline.feed_poller import flows, tasks
 from processing_pipeline.feed_poller.parsing import FeedEntry, is_livestreams_feed, parse_feed, parse_youtube_feed
 
@@ -239,8 +239,11 @@ def test_main_serves_the_feed_poller(monkeypatch):
         patch.dict("sys.modules", {"sentry_sdk": Mock()}),
         patch("prefect.serve") as serve,
         patch.object(feed_poller, "to_deployment", create=True) as to_deployment,
+        patch.object(feed_backfill, "to_deployment", create=True) as backfill_deployment,
     ):
         runpy.run_module("processing_pipeline.main", run_name="__main__")
     assert to_deployment.call_args.kwargs["name"] == "Feed Poller"
     assert to_deployment.call_args.kwargs["parameters"] == {"repeat": True}
-    serve.assert_called_once_with(to_deployment.return_value, limit=1)
+    assert backfill_deployment.call_args.kwargs["name"] == "Feed Backfill"
+    assert backfill_deployment.call_args.kwargs["parameters"]["apply"] is False
+    serve.assert_called_once_with(to_deployment.return_value, backfill_deployment.return_value, limit=2)

@@ -96,3 +96,30 @@ def test_feed_item_rpcs_and_updates(client, mock_supabase):
     query.execute.return_value.data = [{"id": "af", "source_offset_seconds": 0}]
     assert client.get_audio_files_for_feed_item("i") == [{"id": "af", "source_offset_seconds": 0}]
     mock_supabase.table.return_value.select.assert_called_with("id, source_offset_seconds")
+
+
+def test_get_source(client, mock_supabase):
+    query = mock_supabase.table.return_value.select.return_value.eq.return_value
+    query.execute.return_value.data = []
+    assert client.get_source("s") is None
+    query.execute.return_value.data = [{"id": "s"}]
+    assert client.get_source("s") == {"id": "s"}
+
+
+def test_get_feed_item_statuses_chunks_ids(client, mock_supabase):
+    query = mock_supabase.table.return_value.select.return_value.eq.return_value.in_.return_value
+    query.execute.side_effect = [
+        MagicMock(data=[{"external_item_id": "a", "status": "new"}]),
+        MagicMock(data=[{"external_item_id": "c", "status": "skipped"}]),
+    ]
+    assert client.get_feed_item_statuses("s", ["a", "b", "c"], chunk_size=2) == {"a": "new", "c": "skipped"}
+    in_ = mock_supabase.table.return_value.select.return_value.eq.return_value.in_
+    assert [c.args for c in in_.call_args_list] == [("external_item_id", ["a", "b"]), ("external_item_id", ["c"])]
+
+
+def test_requeue_skipped_feed_items(client, mock_supabase):
+    update = mock_supabase.table.return_value.update
+    update.return_value.eq.return_value.eq.return_value.in_.return_value.execute.return_value.data = [{"id": 1}]
+    assert client.requeue_skipped_feed_items("s", ["a"]) == [{"id": 1}]
+    update.assert_called_with({"status": "new", "last_error": None})
+    update.return_value.eq.return_value.eq.assert_called_with("status", "skipped")
