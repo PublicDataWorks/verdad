@@ -38,8 +38,25 @@ the bucket hold afterwards.
 - `pgroonga` search indexes and Supabase-only extensions, which plain Postgres lacks. No feed object uses them.
 - Prefect deployments and the Fly process groups. The flows run as plain functions (`ENABLE_PREFECT_DECORATOR=false`).
 
-Next step for the live run, with network and a Gemini key: point a source at one of the three Texas channels
-already in production's `sources` (`UCm8RLxPfpn7r6Nuu8lKnerQ` VOZ Media, `UCkpysxVhIQGZ9lNJJ8iNvIw` Telemundo 39
-Dallas, `UCRE80_g2o9cF542U56GK3Rg` Univision 41 San Antonio) and one Spanish podcast, import the prompts into
-the local database with `import_prompts_to_db.py import --from-manifest`, and run
-`scripts/run_stage.py --stage 1`, then 2 and 3, against the local stack.
+## Live run (real hosts, real Gemini)
+
+```bash
+sudo -E bash scripts/e2e_feeds/live.sh   # about 5 minutes and roughly $0.20 of Gemini; writes live-evidence.json
+```
+
+`live.sh` rebuilds the same local stack, imports the prompts from `prompts/manifest.json`, and runs
+`live_run.py`: an admin adds real sources through `admin_add_feed_source` (Univision 41 San Antonio, VOZ Media and
+Telemundo 39 Dallas on YouTube; two Spanish podcasts), the poller reads their live feeds, one item per source is
+kept `new`, the downloader fetches them, and Stages 1, 2 and 3 run on the recordings (Stage 3 on one snippet,
+`LIVE_STAGE3_MAX`). It needs network access, `GOOGLE_GEMINI_KEY`, and a SearXNG on `SEARXNG_URL` (default
+`http://127.0.0.1:8888`) for Stage 3, for example the `searxng/searxng` image with `json` in `search.formats`.
+Stage 1 runs in transcribe-first mode unless the `STAGE1_*` variables say otherwise; `live_run.py` says why.
+
+What the Dec 12 run showed, from a Google Cloud IP in Virginia:
+
+- Podcasts work end to end: feed, ETag, download, one 64 kbps mono piece, Stage 1 (3 flags on a 26-minute talk
+  episode), Stage 2 (3 clips), Stage 3 (analysis with web search).
+- YouTube feeds work, but YouTube refuses the downloads from cloud IPs: "Sign in to confirm you're not a bot", HTTP
+  403 on the audio stream, and "not available in your country" for Telemundo 39. The downloader keeps each item
+  `new` with the error and a retry time, as designed. Whether the processing worker's Fly IPs fare better is not
+  known; `src/scripts/probe_youtube_access.py --download` on that machine answers it (VER-521).
