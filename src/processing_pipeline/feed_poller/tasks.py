@@ -61,6 +61,7 @@ def feed_item_rows(source, entries, now):
             "external_item_id": entry.external_item_id,
             "title": entry.title,
             "item_url": entry.item_url,
+            "media_url": entry.media_url,
             "published_at": entry.published_at.isoformat() if entry.published_at else None,
             "duration_seconds": entry.duration_seconds,
             "is_live_recording": entry.is_live_recording,
