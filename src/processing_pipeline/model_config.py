@@ -169,7 +169,7 @@ def stage1_flow_options() -> Stage1FlowOptions:
     - STAGE1_DETECTION_PASSES=one: main detection only, on every recording. Needs STAGE1_TRANSCRIBE_FIRST=true,
       the only mode in which every recording has a timestamped transcript before detection.
     - STAGE1_ANCHOR_TIMESTAMPS=true: flagged snippet times from word timestamps where the recording has them.
-    - STAGE1_SKIP_SHORT_TRANSCRIPTS=true: no detection on a recording with almost no speech (VER-495). Needs
+    - STAGE1_SKIP_SHORT_TRANSCRIPTS=true: no detection on a recording with a short transcript (VER-495). Needs
       STAGE1_TRANSCRIPTION_METHOD=open_model, the only transcripts the cut was measured on.
     - STAGE1_SERVICE_TIER=flex: main detection tries the Flex tier first (VER-501); read here so a typo fails the run.
     """

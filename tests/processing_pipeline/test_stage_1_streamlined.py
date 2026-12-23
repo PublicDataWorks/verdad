@@ -272,7 +272,7 @@ class TestSkipShortTranscripts:
         assert "skipped" not in supabase.insert_stage_1_llm_response.call_args.kwargs["detection_result"]
 
     def test_short_transcript_is_marked_and_not_detected(self, skip_on, mock_tasks):
-        supabase, text = self._run(skip_on, chars=4_999)
+        supabase, text = self._run(skip_on, chars=10_999)
 
         mock_tasks["kb_context"].assert_not_called()
         mock_tasks["initial_detection"].assert_not_called()
@@ -291,7 +291,7 @@ class TestSkipShortTranscripts:
                 "flagged_snippets": [],
                 "skipped": {
                     "reason": "short_transcript",
-                    "transcript_chars": 4_999,
+                    "transcript_chars": 10_999,
                     "file_size": FULL_FILE_BYTES,
                     "duration_s": 80.0,
                 },
@@ -305,14 +305,14 @@ class TestSkipShortTranscripts:
     def test_two_passes_skip_initial_detection_too(self, skip_on, mock_tasks, monkeypatch):
         monkeypatch.setenv("STAGE1_DETECTION_PASSES", "two")
 
-        supabase, _ = self._run(skip_on, chars=4_999)
+        supabase, _ = self._run(skip_on, chars=10_999)
 
         mock_tasks["kb_context"].assert_not_called()
         mock_tasks["initial_detection"].assert_not_called()
         mock_tasks["detect"].assert_not_called()
         assert supabase.insert_stage_1_llm_response.call_args.kwargs["detection_result"]["skipped"]
 
-    @pytest.mark.parametrize("chars, file_size", [(5_000, FULL_FILE_BYTES), (10, None)])
+    @pytest.mark.parametrize("chars, file_size", [(11_000, FULL_FILE_BYTES), (10, None)])
     def test_long_transcript_or_unknown_size_is_detected(self, skip_on, mock_tasks, chars, file_size):
         supabase, _ = self._run(skip_on, chars=chars, file_size=file_size)
 
@@ -323,12 +323,12 @@ class TestSkipShortTranscripts:
     @pytest.mark.parametrize(
         "chars, file_size, short",
         [
-            (4_999, FULL_FILE_BYTES, True),
-            (5_000, FULL_FILE_BYTES, False),
-            (2_499, 7_200_000, True),
-            (2_500, 7_200_000, False),
-            (4_000, 11_521_989, True),  # scales to 4,999.4
-            (4_000, 11_521_528, False),  # scales to 4,999.6
+            (10_999, FULL_FILE_BYTES, True),
+            (11_000, FULL_FILE_BYTES, False),
+            (5_499, 7_200_000, True),
+            (5_500, 7_200_000, False),
+            (8_800, 11_521_234, True),  # scales to 10,999.4
+            (8_800, 11_521_025, False),  # scales to 10,999.6
             (0, FULL_FILE_BYTES, True),
             (5_000, 99_999, True),  # tiny file, whatever it holds
             (5_000, 100_000, False),  # at the size floor the scaled chars decide
