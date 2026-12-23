@@ -28,7 +28,7 @@ print(source["config"]["image"], source["region"])
   : "${image:?no $SOURCE_GROUP machine found in $FLY_APP}" "${region:?}"
 fi
 
-# The first sleep lets the log stream attach before the dump; the last keeps the log readable for a second read.
+# The first sleep lets the log stream attach before the dump; the last keeps the Machine up while the log is read.
 bootstrap='set -eo pipefail
 mkdir -p /tmp/src
 curl -fsSL "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${VERDAD_SHA}" | tar -xz -C /tmp/src --strip-components=1
@@ -68,14 +68,10 @@ until grep -qE "RB1 END|Main child exited" "$log" || [ "$waited" -ge "$WAIT_S" ]
 done
 kill "$stream" 2>/dev/null || true
 
-# A live stream can lose lines; a second read of the whole log fills them in.
-for try in 1 2 3; do
-  if PYTHONPATH=.:src python src/scripts/stage3_bar.py load --run-id "$RUN_ID" --store "$FOLDER" --log "$log"; then
-    exit 0
-  fi
-  echo "try $try failed; reading the Machine's log again" >&2
-  sleep 10
+load() { PYTHONPATH=.:src python src/scripts/stage3_bar.py load --run-id "$RUN_ID" --store "$FOLDER" --log "$log"; }
+# A live stream can lose lines; `fly logs --no-tail` gives the Machine's last 100 lines again, no more.
+if ! load; then
+  echo "reading the end of the Machine's log again" >&2
   fly logs -a "$FLY_APP" -m "$id" --no-tail >> "$log" 2>&1 || true
-done
-echo "error: the run could not be rebuilt from $log" >&2
-exit 2
+  load || { echo "error: the run could not be rebuilt from $log; start the script again" >&2; exit 2; }
+fi

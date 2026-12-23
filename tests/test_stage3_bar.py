@@ -1007,6 +1007,20 @@ def test_load_dump_refuses_a_log_with_a_lost_or_changed_line(follower, tmp_path,
     assert copy.keys("") == []
 
 
+def test_load_dump_refuses_a_folder_with_a_clip_the_dump_does_not_hold(follower, tmp_path):
+    follower.feed = [polled("a")]
+    assert follower.run(*AA, "--hours", "0.25") == 0
+    log = "\n".join(dumped(follower.store))
+    copy = bar.LocalStore(str(tmp_path / "copy"))
+    assert bar.load_dump(log, copy) == 1
+    assert bar.load_dump(log, copy) == 1
+    copy.put("clips/b.jsonl", "{}\n")
+    copy.put("header.json", "{}")
+    with pytest.raises(ValueError, match="the folder holds a clip the dump does not: clips/b.jsonl"):
+        bar.load_dump(log, copy)
+    assert copy.get("header.json") == "{}"
+
+
 def test_load_dump_writes_run_files_only(tmp_path):
     copy = bar.LocalStore(str(tmp_path / "copy"))
     with pytest.raises(ValueError, match="unexpected file in the dump: clips/../../x.jsonl"):

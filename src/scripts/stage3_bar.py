@@ -799,6 +799,9 @@ def load_dump(log: str, store) -> int:
     unexpected = sorted(key for key in files if not READBACK_FILE.fullmatch(key))
     if unexpected:
         raise ValueError(f"unexpected file in the dump: {unexpected[0]}")
+    stale = sorted(set(store.keys("clips/")) - set(files))
+    if stale:
+        raise ValueError(f"the folder holds a clip the dump does not: {stale[0]}")
     for key, content in files.items():
         store.put(key, content)
     return sum(1 for key in files if key.startswith("clips/"))

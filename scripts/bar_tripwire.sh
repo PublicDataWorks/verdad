@@ -10,7 +10,7 @@ FLY_APP="${FLY_APP:-processing-worker}"
 STAMP='20[0-9]{2}-[0-9]{2}-[0-9]{2}T[0-9:]{8}Z'
 
 plain() { sed -E 's/\x1b\[[0-9;]*m//g'; }
-seconds() { python3 -c 'import sys; from datetime import datetime; print(int(datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ").timestamp()))' "$1"; }
+seconds() { python3 -c 'import sys; from datetime import datetime, timezone; print(int(datetime.strptime(sys.argv[1], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc).timestamp()))' "$1"; }
 # flyctl can hang on a network change: capped <seconds> <command...> ends it.
 capped() { python3 -c 'import subprocess, sys
 try:
@@ -19,11 +19,12 @@ except subprocess.TimeoutExpired:
     sys.exit(124)' "$@"; }
 
 start=$(wc -l < "$LOG")
+begin=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 stopped=0
 round=0
 while true; do
   new=$(tail -n +$((start + 1)) "$LOG" | plain)
-  hard=$(echo "$new" | grep -m1 -E 'Traceback|\]Error: |run ends here|store is down|lost, not stored|Main child exited|Out of memory|oom-kill')
+  hard=$(echo "$new" | grep -m1 -E 'Traceback|\]Error: |run ends here|store is down, reading lost|lost, not stored|Main child exited|Out of memory|oom-kill')
   [ -n "$hard" ] && { echo "TRIP log: ${hard:0:220}"; exit 10; }
   polls=$(echo "$new" | grep -c '\[bar\] poll failed')
   runs=$(echo "$new" | grep -cE '\[bar\] .* run [0-9]+ failed')
@@ -42,9 +43,11 @@ while true; do
     if [ -n "$state" ] && [ "$state" != started ]; then stopped=$((stopped + 1)); else stopped=0; fi
     [ "$stopped" -ge 2 ] && { echo "TRIP machine: state $state on two reads 10 min apart"; exit 13; }
     # A live pid can still be a dead stream (network change): compare with the Machine's own last line.
+    # A stream that never wrote a line counts from the tripwire's start.
     here=$(tail -n 20 "$LOG" | grep -oE "$STAMP" | tail -1)
+    here="${here:-$begin}"
     there=$(capped 60 fly logs -a "$FLY_APP" -m "$ID" --no-tail 2>/dev/null | grep -oE "$STAMP" | tail -1)
-    if [ -n "$here" ] && [ -n "$there" ]; then
+    if [ -n "$there" ]; then
       lag=$(($(seconds "$there") - $(seconds "$here")))
       [ "$lag" -gt 300 ] && { echo "TRIP stale: log file ends $here, Machine at $there (${lag}s behind)"; exit 14; }
     fi

@@ -153,8 +153,10 @@ The commit must hold the kit's `dump` command. The Machine runs `stage3_bar.py d
 the report reads them (no answers, no tool results), gzip and base64 in numbered lines under a
 checksum, 4 lines a second because Fly drops log lines printed in a burst. A 330-clip run is about
 400 lines, under 2 minutes. `load` refuses a log with a missing or changed line; the script then reads
-the Machine's log a second time. The Machine removes itself 5 minutes after the dump. It is
-read-only and can run while the bar run is still going.
+the last 100 lines of the Machine's log once more (all `fly logs --no-tail` gives), and a line lost
+before them needs a new start of the script. `load` also refuses a folder that holds a clip the
+dump does not: an older copy of the run cannot mix into the report. The Machine removes itself 5
+minutes after the dump. It is read-only and can run while the bar run is still going.
 
 ### Watch a run
 
