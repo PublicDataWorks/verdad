@@ -152,7 +152,7 @@ PYTHONPATH=.:src python src/scripts/stage3_bar.py report --run-id b2-1 --store b
 The commit must hold the kit's `dump` command. The Machine runs `stage3_bar.py dump`: the rows as
 the report reads them (no answers, no tool results), gzip and base64 in numbered lines under a
 checksum, 4 lines a second because Fly drops log lines printed in a burst. A 330-clip run is about
-500 lines, 2 minutes. `load` refuses a log with a missing or changed line; the script then reads
+400 lines, under 2 minutes. `load` refuses a log with a missing or changed line; the script then reads
 the Machine's log a second time. The Machine removes itself 5 minutes after the dump. It is
 read-only and can run while the bar run is still going.
 
