@@ -6,9 +6,11 @@ Read-only on Supabase. Usage and verdict rules: docs/PROMPT_EVALUATION.md, "The 
 
 import argparse
 import asyncio
+import base64
 import contextlib
 import copy
 import functools
+import gzip
 import hashlib
 import json
 import os
@@ -53,7 +55,7 @@ from src.scripts.evaluate_prompt import (  # noqa: E402
     estimate_cost,
     load_candidate_from_dir,
 )
-from src.scripts.stage3_bar_report import BASELINE, DEFAULT_RULES, PICK_LINE, mark_outages, render  # noqa: E402
+from src.scripts.stage3_bar_report import BASELINE, DEFAULT_RULES, PICK_LINE, mark_outages, pool, render  # noqa: E402
 
 MAX_AGE_H, NEAR_COPY = 3.0, 0.85
 ANALYSED = (ProcessingStatus.PROCESSED, ProcessingStatus.READY_FOR_REVIEW, ProcessingStatus.REVIEWING)
@@ -752,6 +754,56 @@ def load_run(store) -> tuple[dict, list[dict]]:
     return header, mark_outages(rows, readings, engines, 2 * header.get("poll_s", POLL_S))
 
 
+READBACK_CHUNK = 900
+READBACK_PAUSE_S = 0.25  # Fly drops log lines printed in a burst
+READBACK_LINE = re.compile(r"RB1 (\d+)/(\d+) ([A-Za-z0-9+/=]+)")
+READBACK_END = re.compile(r"RB1 END sha256=([0-9a-f]{64})")
+READBACK_FILE = re.compile(r"header\.json|health\.jsonl|clips/[\w.-]+\.jsonl")
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def _dump_lines(files: dict[str, str]) -> list[str]:
+    text = base64.b64encode(gzip.compress(json.dumps(files).encode("utf-8"))).decode("ascii")
+    chunks = [text[i : i + READBACK_CHUNK] for i in range(0, len(text), READBACK_CHUNK)]
+    lines = [f"RB1 {index}/{len(chunks)} {chunk}" for index, chunk in enumerate(chunks, 1)]
+    return [*lines, f"RB1 END sha256={hashlib.sha256(text.encode('ascii')).hexdigest()}"]
+
+
+def dump_run(store, write=print, sleep=time.sleep) -> None:
+    """Print a run, slimmed as the report reads it, in short checksummed lines: its way out through a Machine's log."""
+    files = {key: store.get(key) or "" for key in ("header.json", "health.jsonl")}
+    for key in store.keys("clips/"):
+        files[key] = "".join(json.dumps(_slim(row)) + "\n" for row in _lines(store.get(key)))
+    for line in _dump_lines(files):
+        write(line)
+        sleep(READBACK_PAUSE_S)
+
+
+def load_dump(log: str, store) -> int:
+    """Rebuild in ``store`` the run whose dump lines ``log`` holds; returns its number of clips."""
+    log = ANSI.sub("", log)
+    found = READBACK_LINE.findall(log)
+    if not found:
+        raise ValueError("incomplete dump: no line of it in the log")
+    total, chunks = int(found[-1][1]), {int(index): chunk for index, _, chunk in found}
+    missing = sum(1 for index in range(1, total + 1) if index not in chunks)
+    if missing:
+        raise ValueError(f"incomplete dump: {missing} of {total} lines missing")
+    end = READBACK_END.search(log)
+    if end is None:
+        raise ValueError("incomplete dump: no end line")
+    text = "".join(chunks[index] for index in range(1, total + 1))
+    if hashlib.sha256(text.encode("ascii")).hexdigest() != end[1]:
+        raise ValueError("checksum mismatch: the log changed a line of the dump")
+    files = json.loads(gzip.decompress(base64.b64decode(text)))
+    unexpected = sorted(key for key in files if not READBACK_FILE.fullmatch(key))
+    if unexpected:
+        raise ValueError(f"unexpected file in the dump: {unexpected[0]}")
+    for key, content in files.items():
+        store.put(key, content)
+    return sum(1 for key in files if key.startswith("clips/"))
+
+
 def _count(value: str) -> int:
     if int(value) < 1:
         raise argparse.ArgumentTypeError(f"{value} is below 1")
@@ -763,7 +815,9 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     follow_cmd = commands.add_parser("follow", help="follow production and run every arm on its fresh clips")
     report_cmd = commands.add_parser("report", help="write the report of a run")
-    for command in (follow_cmd, report_cmd):
+    dump_cmd = commands.add_parser("dump", help="print a run in log lines, for `load` where the bucket is out of reach")
+    load_cmd = commands.add_parser("load", help="rebuild a dumped run in a local folder from a log file")
+    for command in (follow_cmd, report_cmd, dump_cmd, load_cmd):
         command.add_argument("--run-id", required=True)
         command.add_argument("--store", required=True, help="'r2' (bar/<run id>/ in the bucket) or a local folder")
     follow_cmd.add_argument(
@@ -779,6 +833,8 @@ def build_parser() -> argparse.ArgumentParser:
     follow_cmd.add_argument("--margin-high", type=float, default=DEFAULT_RULES["margin_high"])
     follow_cmd.add_argument("--margin-feed", type=float, default=DEFAULT_RULES["margin_feed"])
     report_cmd.add_argument("--out", required=True)
+    report_cmd.add_argument("--pool", metavar="RUN_ID", help="a second run of the same store, judged together with it")
+    load_cmd.add_argument("--log", required=True, help="a file with the log of the Machine that ran `dump`")
     return parser
 
 
@@ -788,15 +844,34 @@ def _store(args, data_source):
     return LocalStore(os.path.join(args.store, args.run_id))
 
 
+def _read_command(args) -> int:
+    """report, dump and load: the commands that start no analysis."""
+    if args.command == "load":
+        if args.store == "r2":
+            raise ValueError("load writes a local folder, not the bucket")
+        with open(args.log, encoding="utf-8", errors="replace") as handle:
+            clips = load_dump(handle.read(), _store(args, None))
+        print(f"Run {args.run_id} loaded into {args.store}, clips: {clips}")
+        return 0
+    data_source = EvalDataSource.from_env() if args.store == "r2" else None
+    if args.command == "dump":
+        dump_run(_store(args, data_source), write=functools.partial(print, flush=True))
+        return 0
+    header, rows = load_run(_store(args, data_source))
+    if args.pool:
+        second = SimpleNamespace(store=args.store, run_id=args.pool)
+        header, rows = pool((header, rows), load_run(_store(second, data_source)))
+    with open(args.out, "w", encoding="utf-8") as handle:
+        handle.write(render(header, rows))
+    print(f"Report written to {args.out}")
+    return 0
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    if args.command == "report":
-        header, rows = load_run(_store(args, EvalDataSource.from_env() if args.store == "r2" else None))
-        with open(args.out, "w", encoding="utf-8") as handle:
-            handle.write(render(header, rows))
-        print(f"Report written to {args.out}")
-        return 0
     try:
+        if args.command != "follow":
+            return _read_command(args)
         _check_env()
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)

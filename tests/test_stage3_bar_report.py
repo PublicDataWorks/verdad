@@ -450,3 +450,44 @@ def test_render_names_the_engines_that_were_unresponsive():
     text = r.render(HEADER | {"rounds": 192, "engines_down": {"brave": 12, "google": 190}}, rows)
     assert "Engines unresponsive, of 192 health readings: google 190, brave 12" in text
     assert "Engines unresponsive, of 0 health readings: none" in r.render(HEADER, rows)
+
+
+def same_as_production(i, high):
+    return [87, 87] if high else [50, 50]
+
+
+def test_pool_judges_two_runs_as_one_by_the_arms_both_hold():
+    clips = steady_clips(b2=same_as_production, worse=lambda i, high: [50, 50])
+    rules = HEADER | {"min_clips": 40, "rounds": 100, "rounds_paused": 1, "engines_down": {"google": 90}}
+    first = (rules, rows_for(clips[::2]))
+    other = {"run_id": "t2", "arms": HEADER["arms"] | {"worse": "h9"}, "rounds": 92, "rounds_paused": 0}
+    second = (rules | other | {"engines_down": {"google": 80, "brave": 2}}, rows_for(clips[1::2]))
+    header, rows = r.pool(first, second)
+    assert header["run_id"] == "t1 + t2" and header["arms"] == {"baseline": "h0", "b2": "h1"}
+    assert (header["rounds"], header["rounds_paused"]) == (192, 1)
+    assert header["engines_down"] == {"google": 170, "brave": 2}
+    assert r.arms(rows) == ["b2"] and len(r.weights(rows)) == 60
+    assert "Verdict: OPEN" in section(r.render(*first), "b2")
+    assert "Verdict: PASS" in section(r.render(header, rows), "b2")
+
+
+@pytest.mark.parametrize(
+    "change, message",
+    [
+        ({"margin_high": 9.0}, "the runs differ in margin_high"),
+        ({"model": "gemini-3.5-flash", "feed_line": 95}, "the runs differ in feed_line, model"),
+        ({"arms": HEADER["arms"] | {"baseline": "h9"}}, "the runs have no arm to pool"),
+        ({"arms": {"baseline": "h0", "b2": "h9"}}, "the runs have no arm to pool"),
+        ({"arms": {"baseline": "h0", "b2": "h1"}, "text_arms": ["b2"]}, "the runs have no arm to pool"),
+    ],
+)
+def test_pool_refuses_runs_that_are_not_judged_alike(change, message):
+    rows = rows_for(steady_clips(b2=same_as_production))
+    with pytest.raises(ValueError, match=message):
+        r.pool((HEADER, rows[:150]), (HEADER | {"run_id": "t2"} | change, rows[150:]))
+
+
+def test_pool_refuses_a_clip_that_is_in_both_runs():
+    rows = rows_for(steady_clips(b2=same_as_production))
+    with pytest.raises(ValueError, match="clips in both runs: 60"):
+        r.pool((HEADER, rows), (HEADER | {"run_id": "t2"}, rows))
