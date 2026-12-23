@@ -220,6 +220,36 @@ def mark_outages(rows: list[dict], readings: list[dict], engines, reach_s: float
     ]
 
 
+POOL_KEYS = (*DEFAULT_RULES, "feed_line", "runs", "model", "pause_engines", "poll_s")
+
+
+def pool(first: tuple[dict, list[dict]], second: tuple[dict, list[dict]]) -> tuple[dict, list[dict]]:
+    """Two runs as one: the arms both ran on the same prompts, under the first run's header."""
+    (header, rows), (other, more) = first, second
+    differ = sorted(key for key in POOL_KEYS if header.get(key) != other.get(key))
+    if differ:
+        raise ValueError(f"the runs differ in {', '.join(differ)}")
+    text, other_text = header.get("text_arms", ()), other.get("text_arms", ())
+    shared = {
+        name: digest
+        for name, digest in (header.get("arms") or {}).items()
+        if (other.get("arms") or {}).get(name) == digest and (name in text) == (name in other_text)
+    }
+    if BASELINE not in shared or len(shared) < 2:
+        raise ValueError("the runs have no arm to pool: baseline and a candidate must have the same prompts in both")
+    twice = {row["snippet_id"] for row in _clip_rows(rows)} & {row["snippet_id"] for row in _clip_rows(more)}
+    if twice:
+        raise ValueError(f"clips in both runs: {len(twice)}")
+    pooled = header | {
+        "run_id": f"{header.get('run_id')} + {other.get('run_id')}",
+        "arms": shared,
+        "rounds": header.get("rounds", 0) + other.get("rounds", 0),
+        "rounds_paused": header.get("rounds_paused", 0) + other.get("rounds_paused", 0),
+        "engines_down": dict(Counter(header.get("engines_down", {})) + Counter(other.get("engines_down", {}))),
+    }
+    return pooled, [row for row in rows + more if row.get("kind") != "run" or row["arm"] in shared]
+
+
 def _rejected(runs):
     return sum(1 for row in runs if row.get("ok") and not row.get("schema_ok"))
 

@@ -138,6 +138,89 @@ Options of `follow`: `--hours` (48), `--runs` per arm and clip (2), `--max-in-fl
 `--text-arm NAME` (that arm reads the clip's Stage 1 transcript, no audio; a clip whose Stage 1 row
 holds no word times is not run by any arm).
 
+### Read a run back
+
+With the R2 and Supabase variables at hand, `report --store r2` reads the bucket directly. Without
+them, a one-off Machine in the `processing-worker` app prints the run to its log and the script
+rebuilds it in a local folder:
+
+```bash
+scripts/fly_bar_readback.sh <git sha> b2-1 bar-runs      # the run lands in bar-runs/b2-1
+PYTHONPATH=.:src python src/scripts/stage3_bar.py report --run-id b2-1 --store bar-runs --out bar-report.md
+```
+
+The commit must hold the kit's `dump` command. The Machine runs `stage3_bar.py dump`: the rows as
+the report reads them (no answers, no tool results), gzip and base64 in numbered lines under a
+checksum, 4 lines a second because Fly drops log lines printed in a burst. A 330-clip run is about
+400 lines, under 2 minutes. `load` refuses a log with a missing or changed line; the script then reads
+the last 100 lines of the Machine's log once more (all `fly logs --no-tail` gives), and a line lost
+before them needs a new start of the script. `load` also refuses a folder that holds a clip the
+dump does not: an older copy of the run cannot mix into the report. The Machine removes itself 5
+minutes after the dump. It is read-only and can run while the bar run is still going.
+
+### Watch a run
+
+```bash
+fly logs -a processing-worker -m <machine id> > follow.log &
+scripts/bar_tripwire.sh <machine id> follow.log $!
+```
+
+The tripwire prints nothing while the run is healthy. It prints one `TRIP` line and exits on a
+`Traceback`, an `Error:` line, a lost clip, a store outage or the run's end (10), on 2 failed polls,
+5 failed analyses or 4 paused rounds since its start (11), when the log stream died (12), when the
+Machine is not `started` on two reads 10 minutes apart (13), or when the log file is more than 5
+minutes behind the Machine's own log (14: the stream hangs, start it again and append). Confirm
+a `TRIP stale` line with `fly logs --no-tail` before acting on it. A round with no clip to take
+prints nothing: in a 48-hour run the log was silent for up to an hour at a time.
+
+The December 2026 runs stored about 7 clips an hour. A slower run is a fault only when production
+has clips to take. Clips the follower can take, per recording hour, under the active prompt:
+
+```sql
+with active as (
+  select id from prompt_versions where stage = 'stage_3' and is_active and sub_stage is null limit 1
+), scored as (
+  select s.id, s.recorded_at,
+    case when jsonb_typeof(s.previous_analysis::jsonb) = 'object'
+      then case when jsonb_typeof(s.previous_analysis::jsonb #> '{confidence_scores,overall}') = 'number'
+                then (s.previous_analysis::jsonb #>> '{confidence_scores,overall}')::numeric end
+      else case when jsonb_typeof(s.confidence_scores::jsonb -> 'overall') = 'number'
+                then (s.confidence_scores::jsonb ->> 'overall')::numeric end
+    end as stage3_overall
+  from snippets s, active
+  where s.recorded_at >= now() - interval '2 days'
+    and s.repeat_of is null
+    and s.status in ('Processed', 'Ready for review', 'Reviewing')
+    and s.stage_3_prompt_version_id = active.id
+)
+select date_trunc('hour', recorded_at) as recorded_hour_utc, count(*) as analysed,
+  count(*) filter (where stage3_overall >= 85
+    or get_byte(sha256(convert_to(id::text, 'UTF8')), 31) % 2 = 0) as takeable
+from scored where stage3_overall is not null group by 1 order by 1;
+```
+
+### Early look and stop rule
+
+Read the run back once at about 100 clips and write the report. It is a look, not a verdict: the
+end report decides. Check that the arms carry the prompt hashes you meant to run, that fewer than
+5% of an arm's runs fell back to another model, that every arm answers (failed runs and schema
+rejections near zero), and that the cost per run is the one you planned for. Decide before the
+launch what stops a run early (`fly machine stop <id>`), and write it down with the run: a wrong
+prompt hash or model, an arm that answers under 70% of its runs, a cost per clip far above the
+plan. A stopped run keeps its rows in the bucket.
+
+### Pool two runs
+
+A run that ends OPEN gets 2 more days once (see Verdicts). Judge both together with `--pool`:
+
+```bash
+PYTHONPATH=.:src python src/scripts/stage3_bar.py report --run-id b2-1 --pool b2-2 --store r2 --out pooled.md
+```
+
+Both runs sit in the same store. The report takes the arms both runs hold with the same prompt
+hash (baseline included) and judges them by the first run's header. It refuses runs that differ in
+a rule, the feed line, the model, the runs per arm or the pause rule, and runs that share a clip.
+
 ### What must not change during a run
 
 - The Machine runs the pipeline code of the commit it is given, not the code deployed on the workers.

@@ -951,6 +951,107 @@ def test_report_command_on_an_empty_store_says_no_data(tmp_path):
     assert "no data" in out.read_text(encoding="utf-8")
 
 
+def test_report_command_pools_a_second_run_of_the_same_store(follower, tmp_path, capsys):
+    follower.feed = [polled("a")]
+    assert follower.run(*AA, "--hours", "0.25") == 0
+    second = bar.LocalStore(os.path.join(follower.root, "u"))
+    second.put("header.json", follower.store.get("header.json").replace('"run_id": "t"', '"run_id": "u"'))
+    second.put("clips/b.jsonl", follower.store.get("clips/a.jsonl").replace('"snippet_id": "a"', '"snippet_id": "b"'))
+    out = tmp_path / "pooled.md"
+    assert bar.main(["report", "--run-id", "t", "--pool", "u", "--store", follower.root, "--out", str(out)]) == 0
+    text = out.read_text(encoding="utf-8")
+    assert "# Stage 3 bar report: t + u" in text and "Clips: 2" in text
+    assert bar.main(["report", "--run-id", "t", "--pool", "t", "--store", follower.root, "--out", str(out)]) == 2
+    assert "clips in both runs: 1" in capsys.readouterr().err
+
+
+def dumped(store):
+    lines = []
+    bar.dump_run(store, write=lines.append, sleep=lambda seconds: None)
+    return lines
+
+
+def test_dump_and_load_carry_a_run_through_a_log_into_a_local_store(follower, tmp_path, monkeypatch):
+    monkeypatch.setattr(bar, "READBACK_CHUNK", 200)
+    follower.feed = [polled("a"), polled("b")]
+    follower.health = [{"google"}]
+    assert follower.run(*AA, "--hours", "0.25") == 0
+    lines = dumped(follower.store)
+    assert len(lines) > 3 and lines[-1].startswith("RB1 END sha256=")
+    assert all(len(line) < 230 for line in lines)
+    # As `fly logs` prints them: a prefix, colour codes, other lines between.
+    log = "boot\n" + "\n".join(f"2026-12-23T04:00:00Z app[e82] sjc [info]\x1b[32m{line}\x1b[0m" for line in lines)
+    copy = bar.LocalStore(str(tmp_path / "copy"))
+    assert bar.load_dump(log, copy) == 2
+    assert bar.load_run(copy) == bar.load_run(follower.store)
+    assert copy.get("header.json") == follower.store.get("header.json")
+    assert '"response"' in follower.store.get("clips/a.jsonl") and '"response"' not in copy.get("clips/a.jsonl")
+
+
+def test_load_dump_refuses_a_log_with_a_lost_or_changed_line(follower, tmp_path, monkeypatch):
+    monkeypatch.setattr(bar, "READBACK_CHUNK", 200)
+    follower.feed = [polled("a")]
+    assert follower.run(*AA, "--hours", "0.25") == 0
+    lines = dumped(follower.store)
+    total = len(lines) - 1
+    copy = bar.LocalStore(str(tmp_path / "copy"))
+    with pytest.raises(ValueError, match=f"incomplete dump: 1 of {total} lines missing"):
+        bar.load_dump("\n".join(lines[:1] + lines[2:]), copy)
+    with pytest.raises(ValueError, match="incomplete dump: no end line"):
+        bar.load_dump("\n".join(lines[:-1]), copy)
+    with pytest.raises(ValueError, match="incomplete dump: no line"):
+        bar.load_dump("nothing of a dump", copy)
+    changed = [lines[0], f"RB1 2/{total} {lines[0].split(' ')[2]}", *lines[2:]]
+    with pytest.raises(ValueError, match="checksum mismatch"):
+        bar.load_dump("\n".join(changed), copy)
+    assert copy.keys("") == []
+
+
+def test_load_dump_refuses_a_folder_with_a_clip_the_dump_does_not_hold(follower, tmp_path):
+    follower.feed = [polled("a")]
+    assert follower.run(*AA, "--hours", "0.25") == 0
+    log = "\n".join(dumped(follower.store))
+    copy = bar.LocalStore(str(tmp_path / "copy"))
+    assert bar.load_dump(log, copy) == 1
+    assert bar.load_dump(log, copy) == 1
+    copy.put("clips/b.jsonl", "{}\n")
+    copy.put("header.json", "{}")
+    with pytest.raises(ValueError, match="the folder holds a clip the dump does not: clips/b.jsonl"):
+        bar.load_dump(log, copy)
+    assert copy.get("header.json") == "{}"
+
+
+def test_load_dump_writes_run_files_only(tmp_path):
+    copy = bar.LocalStore(str(tmp_path / "copy"))
+    with pytest.raises(ValueError, match="unexpected file in the dump: clips/../../x.jsonl"):
+        bar.load_dump("\n".join(bar._dump_lines({"header.json": "{}", "clips/../../x.jsonl": "{}"})), copy)
+    assert copy.keys("") == [] and not (tmp_path / "x.jsonl").exists()
+
+
+def test_dump_and_load_commands_feed_the_report(follower, tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(bar, "READBACK_PAUSE_S", 0)
+    follower.feed = [polled("a")]
+    assert follower.run(*AA, "--hours", "0.25") == 0
+    assert bar.main(["dump", "--run-id", "t", "--store", follower.root]) == 0
+    log = tmp_path / "machine.log"
+    log.write_text(capsys.readouterr().out, encoding="utf-8")
+    local = str(tmp_path / "local")
+    assert bar.main(["load", "--run-id", "t", "--store", local, "--log", str(log)]) == 0
+    assert "clips: 1" in capsys.readouterr().out
+    out = tmp_path / "bar-report.md"
+    assert bar.main(["report", "--run-id", "t", "--store", local, "--out", str(out)]) == 0
+    assert "Clips: 1" in out.read_text(encoding="utf-8")
+
+
+def test_load_command_refuses_a_broken_log_and_the_bucket(tmp_path, capsys):
+    log = tmp_path / "machine.log"
+    log.write_text("nothing of a dump", encoding="utf-8")
+    assert bar.main(["load", "--run-id", "t", "--store", str(tmp_path / "local"), "--log", str(log)]) == 2
+    assert "incomplete dump" in capsys.readouterr().err
+    assert bar.main(["load", "--run-id", "t", "--store", "r2", "--log", str(log)]) == 2
+    assert "local folder" in capsys.readouterr().err
+
+
 @pytest.mark.parametrize("spec", ["local", "r2"])
 def test_main_hands_follow_the_production_client_and_the_store(follower, monkeypatch, tmp_path, spec):
     source = SimpleNamespace(s3=FakeS3(), bucket="audio")
