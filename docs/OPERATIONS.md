@@ -382,7 +382,7 @@ model id (spaces, a swallowed `# comment`) raises `ValueError` when the call run
 | `STAGE1_DETECTION_CACHE` | Stage 1 main detection: the system instruction and the fixed prompt text (everything above the knowledge-base block) sit in one Gemini explicit cache per worker process (1 h TTL, rebuilt 5 min before it ends) and bill at the cached rate; the call sends only the knowledge-base block, metadata and transcript. If the cache cannot be created or Gemini refuses a call on it (a 4xx other than 408 and 429), detection runs uncached until the next rebuild; a call on it that fails another way (503, 504, 429) is redone uncached once and the cache stays on. Needs detection prompt 3.2.0 or later and a model with explicit caching (VER-482) | `false` | `detection_result.token_usage` on the Stage 1 row (`cached_content_token_count`, `detection_cache`, `attempts`); `Detection token usage: prompt=… cached=…` in the run log |
 | `STAGE1_SERVICE_TIER` | Stage 1 main detection tier: `flex` makes one half-price Flex call per recording (on the detection cache when `STAGE1_DETECTION_CACHE` is on, 16 min timeout instead of 10). Any Flex API error or timeout redoes the call on standard; there is no Flex retry or pause, because a waiting call holds one file worker (`STAGE1_FILE_WORKERS`) (VER-501) | `standard` | `flex` (true or false) in `detection_result.token_usage` on the Stage 1 row, only when the tier is `flex`; `Flex detection call dropped` in the run log |
 | `STAGE1_FILE_WORKERS` | Stage 1 recordings one run keeps in flight at once (GPU worker, see below) | `1` | not stored |
-| `STAGE1_SKIP_SHORT_TRANSCRIPTS` | Stage 1: no detection on a recording with almost no speech (needs `STAGE1_TRANSCRIPTION_METHOD=open_model`; GPU worker env only, see below) | `false` | `detection_result.skipped` on the skipped row |
+| `STAGE1_SKIP_SHORT_TRANSCRIPTS` | Stage 1: no detection on a recording with a short transcript (needs `STAGE1_TRANSCRIPTION_METHOD=open_model`; GPU worker env only, see below) | `false` | `detection_result.skipped` on the skipped row |
 | `STAGE2_USE_WORD_TIMES` | Stage 2 clipping: cut snippets that carry `start_s`/`end_s` at millisecond precision around the words | `false` | `snippets.start_time`/`end_time`/`duration`/`recorded_at` |
 | `STAGE2_CONTEXT_BEFORE_S` / `STAGE2_CONTEXT_AFTER_S` | Stage 2 padding for the word-time cut, float seconds >= 0 | the flow's `context_before_seconds` / `context_after_seconds` (90 / 60 in `main.py`) | (the clip itself) |
 | `STAGE3_MAIN_MODEL` | Stage 3 analysis (tool loop); the review and feed line is 90 for `gemini-3.*`, 95 for any other model (VER-466) | `gemini-3.8-flash` | `snippets.analyzed_by` |
@@ -509,15 +509,18 @@ Hugging Face id `CohereLabs/cohere-transcribe-arabic-07-2026`, a gated repo: it 
 granted access). Without the GPU packages the run fails at start
 with "needs requirements-gpu.txt", before it claims a recording.
 
-**Skipping recordings with a short transcript** (`STAGE1_SKIP_SHORT_TRANSCRIPTS`, VER-495; off by default). About a
-third of recordings are music with almost no speech. With the flag on, a recording skips KB retrieval and detection
-(no Gemini call, no OpenAI embedding call) when its file is under 100,000 bytes, or when its plain transcript, scaled
-to a full recording, is under 5,000 characters: `round(chars * 14,400,757 / file_size) < 5,000` (14,400,757 bytes =
-30 min at 64 kbps; constants in `stage_1/constants.py`, rule in `is_short_transcript`). The scaling keeps a short
-recording with dense speech in detection; a row with no `file_size` is always detected. On 7 days of open-model
-transcripts (9 to 15 Dec 2026, 16,788 recordings) the rule covered 26.5% of recordings, which had produced 1 of
-the 758 snippets at confidence 85 or more, none at 90+. The cut was measured on open-model transcripts only, so the flag
-with any other `STAGE1_TRANSCRIPTION_METHOD` fails the run at start with a `ValueError`. Set it in the GPU worker's
+**Skipping recordings with a short transcript** (`STAGE1_SKIP_SHORT_TRANSCRIPTS`, VER-495, cut raised by VER-546; off
+by default). Many recordings are music with little speech. With the flag on, a recording skips KB retrieval and
+detection (no Gemini call, no OpenAI embedding call) when its file is under 100,000 bytes, or when its plain
+transcript, scaled to a full recording, is under 11,000 characters:
+`round(chars * 14,400,757 / file_size) < 11,000` (14,400,757 bytes = 30 min at 64 kbps; constants in
+`stage_1/constants.py`, rule in `is_short_transcript`). The scaling keeps a short recording with dense speech in
+detection; a row with no `file_size` is always detected. On 7 days of open-model transcripts (9 to 15 Dec 2026,
+16,788 recordings) a 5,000 cut covered 26.5% of recordings, which had produced 1 of the 758 snippets at confidence 85
+or more, none at 90+. The 11,000 cut covers a further 43% of the recordings above 5,000 (26 Nov to 21 Dec 2026,
+46,113 recordings), which had produced 3 of the 331 snippets at 90+ and 64 of the 1,912 at 85 or more. The cut was
+measured on open-model transcripts only, so the flag with any other `STAGE1_TRANSCRIPTION_METHOD` fails the run at
+start with a `ValueError`. Set it in the GPU worker's
 environment only, never as a `processing-worker` Fly secret: the Fly Stage 1 process groups share those secrets, run
 another method, and would fail every run. Transcription is unchanged. A skipped recording ends `Processed`, and its
 Stage 1 row is `Processed` with both transcripts (the `[MM:SS]` one with its words),
