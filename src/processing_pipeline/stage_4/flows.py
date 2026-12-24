@@ -5,6 +5,7 @@ from prefect.task_runners import ConcurrentTaskRunner
 
 from processing_pipeline.constants import PromptStage
 from processing_pipeline.stage_4.constants import Stage4SubStage
+from processing_pipeline.stage_4.rozio import rozio_api_key
 from processing_pipeline.stage_4.tasks import (
     fetch_a_ready_for_review_snippet_from_supabase,
     fetch_a_specific_snippet_from_supabase,
@@ -20,6 +21,7 @@ from utils import optional_flow
     task_runner=ConcurrentTaskRunner,
 )
 async def analysis_review(snippet_ids, repeat):
+    rozio_api_key()  # Validate the web provider before reserving or changing the status of any snippet.
     os.environ["GOOGLE_API_KEY"] = os.environ.get("GOOGLE_GEMINI_KEY")
 
     supabase_client = SupabaseClient(
