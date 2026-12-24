@@ -1,4 +1,4 @@
-FROM searxng/searxng:2026.9.20-2e624bed4
+FROM searxng/searxng:2026.12.23-83df62b08
 
 COPY searxng/config/settings.yml /etc/searxng/settings.yml
 
