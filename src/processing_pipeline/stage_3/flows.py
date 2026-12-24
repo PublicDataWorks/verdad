@@ -10,7 +10,7 @@ from prefect.task_runners import ConcurrentTaskRunner
 from processing_pipeline.constants import ProcessingStatus, PromptStage
 from processing_pipeline.gemini_retry import GEMINI_HTTP_OPTIONS
 from processing_pipeline.model_config import stage3_flex_hold, stage3_repeat_dedup
-from processing_pipeline.stage_3 import executors
+from processing_pipeline.stage_3 import executors, rozio
 from processing_pipeline.stage_3.tasks import (
     copy_repeat_analysis,
     download_audio_file_from_s3,
@@ -48,6 +48,8 @@ def reset_snippet_status_hook(flow: Flow, flow_run: FlowRun, state: State):
     on_cancellation=[reset_snippet_status_hook],
 )
 async def in_depth_analysis(snippet_ids, skip_review, repeat):
+    rozio.api_key()  # Validate the selected provider before claiming a snippet.
+
     # Setup S3 Client
     R2_BUCKET_NAME = os.getenv("R2_BUCKET_NAME")
     s3_client = boto3.client(

@@ -374,6 +374,20 @@ def test_render_detail_lists_status_mix_gate_reasons_tools_cost_and_languages():
     assert "| Mean score shift | +0.0 |" in detail
 
 
+def test_render_counts_rozio_tools():
+    rows = rows_for(steady_clips(b2=flipped))
+    for row in rows:
+        if row["kind"] == "run":
+            row["tool_calls"] = [
+                {"tool": "rozio_search"},
+                {"tool": "rozio_open"},
+                {"tool": "rozio_offload", "result": {"failed": True}},
+            ]
+    detail = section(r.render(HEADER | {"web_provider": "rozio"}, rows), "b2")
+    for label in ("Searches", "Page reads", "Offload calls", "Failed Offload calls"):
+        assert f"| {label} per run | 1.00 | 1.00 |" in detail
+
+
 def test_render_states_the_cause_of_each_verdict():
     rows = rows_for(steady_clips(b2=flipped, worse=lambda i, high: [None, 50]))
     text = r.render(HEADER, rows)

@@ -22,7 +22,7 @@ Snippet selection sources can be combined; ``--snippet-ids`` and ``--from-feedba
 "reported" snippets, ``--control`` as control snippets, and ``--snippet-file`` contributes both.
 
 Required environment: SUPABASE_URL, SUPABASE_KEY, GOOGLE_GEMINI_KEY, R2_ENDPOINT_URL,
-R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME and SEARXNG_URL (the Stage 3 web tools).
+R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET_NAME and SEARXNG_URL (ROZIO_API_KEY for STAGE3_WEB_PROVIDER=rozio).
 """
 
 import argparse
@@ -46,6 +46,7 @@ os.environ["ENABLE_PREFECT_DECORATOR"] = "false"
 
 from processing_pipeline.constants import PromptStage  # noqa: E402
 from processing_pipeline.model_config import stage3_main_model  # noqa: E402
+from processing_pipeline.stage_3 import rozio  # noqa: E402
 from processing_pipeline.stage_3.executors import Stage3Executor  # noqa: E402
 from processing_pipeline.stage_3.tasks import fetch_a_specific_snippet_from_supabase, get_metadata  # noqa: E402
 from processing_pipeline.supabase_utils import SupabaseClient  # noqa: E402
@@ -886,16 +887,27 @@ def exit_code(agg: dict, fail_on_regression: int | None) -> int:
     return 0
 
 
+def check_env(required: tuple[str, ...]) -> None:
+    if rozio.api_key():
+        required = tuple(name for name in required if name != "SEARXNG_URL")
+    missing = [name for name in required if not os.getenv(name)]
+    if missing:
+        raise ValueError(f"missing environment variables: {', '.join(missing)}")
+
+
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
-    missing = [name for name in REQUIRED_ENV if not os.getenv(name)]
-    if missing:
-        print(f"Error: missing environment variables: {', '.join(missing)}", file=sys.stderr)
+    try:
+        check_env(REQUIRED_ENV)
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
         return MISSING_ENV_EXIT_CODE
 
     started = time.monotonic()
     data_source = EvalDataSource.from_env()
     notes: list[str] = []
+    if rozio.api_key():
+        notes.append("Both prompts use Rozio Web. Estimated model costs exclude Rozio credits.")
 
     baseline_ref = args.baseline_version_id or args.baseline
     baseline_prompt = (
