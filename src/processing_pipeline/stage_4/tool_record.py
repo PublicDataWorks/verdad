@@ -11,6 +11,7 @@ from google.genai import types
 
 from processing_pipeline.kb_sources import url_key
 from processing_pipeline.stage_4.constants import OBSERVED_URLS_STATE_KEY
+from processing_pipeline.stage_4.rozio import ROZIO_TOOLS, RozioSources
 
 SEARCH_TOOL = "searxng_web_search"
 READ_TOOL = "web_url_read"
@@ -56,10 +57,14 @@ class Stage4ToolRecord:
         self.fetches: list[dict] = []
         self.kb_searches: list[dict] = []
         self.observed: set[str] = set()
+        self._rozio = RozioSources()
 
     def record(self, tool_name: str, tool_args: dict, result, failed: bool = False) -> None:
         if tool_name == KB_SEARCH_TOOL:
             self._record_kb_search(tool_args, result, failed)
+            return
+        if tool_name in ROZIO_TOOLS:
+            self._record_rozio(tool_name, tool_args, result, failed)
             return
         failed = failed or _mcp_failed(result)
         if tool_name == SEARCH_TOOL:
@@ -74,6 +79,25 @@ class Stage4ToolRecord:
             failed = failed or bool(_EMPTY_PAGE_RE.match(_result_text(result)))
             self.fetches.append({"url": url, "status": "failed" if failed else "ok"})
             if not failed and url_key(url):
+                self.observed.add(url_key(url))
+
+    def _record_rozio(self, name: str, args: dict, result, failed: bool) -> None:
+        # RozioToolset unwraps the MCP envelope. A tool error must never contribute evidence.
+        if failed or not isinstance(result, dict) or "error" in result or not isinstance(result.get("session_id"), str):
+            result = {}
+        if name == "search":
+            urls = self._rozio.search_urls(result)
+            status = "results_found" if urls else "no_results"
+            if not isinstance(result.get("results"), list):
+                status = "failed"
+            self.searches.append({"provider": "rozio", "query": args.get("query"), "status": status, "urls": urls})
+            self.observed.update(map(url_key, urls))
+            return
+
+        reads = self._rozio.open_pages(result) if name == "open" else self._rozio.offload_pages(result)
+        for url, status in reads:
+            self.fetches.append({"tool": name, "url": url, "status": status})
+            if status == "ok":
                 self.observed.add(url_key(url))
 
     def _record_kb_search(self, tool_args: dict, result, failed: bool) -> None:
@@ -134,7 +158,7 @@ class ToolRecordPlugin(BasePlugin):
         return None  # the next plugin turns the error into a tool response
 
     def _record(self, tool_name, tool_args, tool_context, result, failed) -> None:
-        if tool_name not in (SEARCH_TOOL, READ_TOOL, KB_SEARCH_TOOL):
+        if tool_name not in (SEARCH_TOOL, READ_TOOL, KB_SEARCH_TOOL) and tool_name not in ROZIO_TOOLS:
             return
         self.record.record(tool_name, tool_args or {}, result, failed)
         self._publish(tool_context)

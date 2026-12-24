@@ -108,7 +108,7 @@ class Stage4Executor:
         }
 
         # Build the agent pipeline
-        review_pipeline, searxng_toolset = build_review_pipeline(
+        review_pipeline, web_toolset = build_review_pipeline(
             prompt_versions, reviewer_model, reviewer_flex_retries
         )
         session_service = InMemorySessionService()
@@ -199,8 +199,8 @@ class Stage4Executor:
                 print(f"Stage 4 attempt failed; tokens used: {json.dumps(token_usage.usage)}")
             raise
         finally:
-            print("Closing SEARXNG MCP connection...")
-            await searxng_toolset.close()
+            print("Closing web research MCP connection...")
+            await web_toolset.close()
             print("Cleanup complete.")
 
     @staticmethod
