@@ -39,7 +39,7 @@ from processing_pipeline.model_config import (
 )
 from processing_pipeline.processing_utils import USAGE_FIELDS, get_safety_settings, usage_metadata_to_dict
 from processing_pipeline.kb_sources import parse_iso_date, url_key
-from processing_pipeline.stage_3 import prompt_cache
+from processing_pipeline.stage_3 import prompt_cache, rozio
 from processing_pipeline.stage_3.models import (
     Stage3Output,
     apply_evidence_caps,
@@ -138,7 +138,10 @@ class HoldState:
 
 
 def offered_tools() -> dict:
-    """The web tools declared to the model: Jina only when its API key is set."""
+    """Offer one provider per analysis, with Jina optional on the default SearXNG path."""
+    if key := rozio.api_key():
+        client = rozio.Rozio(key)
+        return {name: getattr(client, name) for name in rozio.TOOLS}
     return {
         name: tool for name, tool in WEB_TOOLS.items() if name != jina_web_search.__name__ or jina_search_available()
     }
@@ -208,8 +211,7 @@ class Stage3Executor:
         """
         Main execution method for Stage 3 analysis.
 
-        Uses the Google GenAI SDK with web search tools (searxng_web_search,
-        web_url_read, jina_web_search when configured) for fact checking.
+        Uses the Google GenAI SDK with the configured Stage 3 web tools for fact checking.
 
         Args:
             gemini_client: Google GenAI client instance
@@ -223,6 +225,9 @@ class Stage3Executor:
         Returns:
             dict: Structured and validated analysis output
         """
+
+        if rozio.api_key():
+            prompt_version = rozio.adapt_prompt(prompt_version)
 
         # Temporal context for the breaking news protocol. Prefer the ISO timestamp; fall back to the
         # human-readable string that older stage_1 metadata carries.
@@ -546,7 +551,10 @@ class Stage3Executor:
         tool_name = name
         if name not in tools:
             # Pro calls the search tool 'call', 'run' or 'search' and then answers without retrying on an error.
-            tool_name = "searxng_web_search" if "query" in args else "web_url_read" if "url" in args else None
+            if "rozio_search" in tools:
+                tool_name = "rozio_search" if "query" in args else "rozio_open" if "url" in args else None
+            else:
+                tool_name = "searxng_web_search" if "query" in args else "web_url_read" if "url" in args else None
             action = f"running {tool_name}" if tool_name else "telling it which tools exist"
             print(f"Model called unknown tool {name!r} with {args}; {action}.")
 

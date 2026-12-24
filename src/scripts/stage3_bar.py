@@ -45,12 +45,13 @@ from processing_pipeline.model_config import (  # noqa: E402
     stage3_prefetch_sources,
     stage3_prompt_cache,
 )
-from processing_pipeline.stage_3 import executors, tasks, web_tools  # noqa: E402
+from processing_pipeline.stage_3 import executors, rozio, tasks, web_tools  # noqa: E402
 from processing_pipeline.stage_3.models import Stage3Output  # noqa: E402
 from processing_pipeline.supabase_utils import SupabaseClient  # noqa: E402
 from src.scripts.evaluate_prompt import REQUIRED_ENV as EVAL_REQUIRED_ENV  # noqa: E402
 from src.scripts.evaluate_prompt import (  # noqa: E402
     EvalDataSource,
+    check_env,
     describe_prompt,
     estimate_cost,
     load_candidate_from_dir,
@@ -263,6 +264,12 @@ def install_recorder() -> None:
     for name, tool in list(executors.WEB_TOOLS.items()):
         if not getattr(tool, "bar_recorded", False):
             executors.WEB_TOOLS[name] = _recorded(name, tool)
+    if rozio.api_key():
+        # A new Rozio instance is bound per analysis, so wrap the methods before binding.
+        for name in rozio.TOOLS:
+            tool = getattr(rozio.Rozio, name)
+            if not getattr(tool, "bar_recorded", False):
+                setattr(rozio.Rozio, name, _recorded(name, tool))
     if not getattr(executors.fill_text_from_context, "bar_recorded", False):
         executors.fill_text_from_context = _recorded_fill(executors.fill_text_from_context)
 
@@ -522,12 +529,10 @@ def build_arms(args, data_source) -> list[Arm]:
 
 
 def _check_env() -> None:
-    missing = [name for name in REQUIRED_ENV if not os.getenv(name)]
-    if missing:
-        raise ValueError(f"missing environment variables: {', '.join(missing)}")
+    check_env(REQUIRED_ENV)
     if not stage3_prefetch_sources():
         raise ValueError("STAGE3_PREFETCH_SOURCES is off; production analyses with pre-fetched sources")
-    if not web_tools.SEARXNG_URL:
+    if not rozio.api_key() and not web_tools.SEARXNG_URL:
         raise ValueError("the search tool loaded without SEARXNG_URL; export it before the start")
 
 
@@ -564,6 +569,9 @@ def _header(args, arms: list[Arm], now: datetime, git_sha: str) -> dict:
         "arms": {arm.name: _prompt_hash(arm) for arm in arms},
         "prompts": {arm.name: describe_prompt(arm.prompt_version) for arm in arms},
     }
+    if rozio.api_key():
+        # Different pause engines also prevent pooling or resuming a SearXNG run with Rozio.
+        header.update(web_provider="rozio", pause_engines=[PROBE_FAILED])
     # No key without a text arm: a run started before text arms must still resume.
     return header | ({"text_arms": text_arms} if text_arms else {})
 
@@ -635,7 +643,16 @@ async def follow(args, store, data_source, gemini_client, clock=_utcnow, sleep=a
                 await sleep(delay)
 
     async def paused() -> bool:
-        down = await searxng_unresponsive()
+        if key := rozio.api_key():
+            # Check authentication and tool availability without buying a search on every poll.
+            try:
+                async with asyncio.timeout(10), rozio.connect(key) as client:
+                    names = {tool.name for tool in (await client.list_tools()).tools}
+                down = set() if {"search", "open", "offload"} <= names else {PROBE_FAILED}
+            except Exception:
+                down = {PROBE_FAILED}
+        else:
+            down = await searxng_unresponsive()
         reading = json.dumps({"at": clock().isoformat(), "unresponsive": sorted(down)})
         try:
             await write(store.append, "health.jsonl", reading)

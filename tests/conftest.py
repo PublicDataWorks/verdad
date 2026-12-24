@@ -39,6 +39,7 @@ def production_default_models(monkeypatch):
         monkeypatch.delenv(setting.env_var, raising=False)
     monkeypatch.delenv(model_config.STAGE1_TRANSCRIPTION_METHOD_ENV, raising=False)
     monkeypatch.delenv(model_config.STAGE1_SERVICE_TIER_ENV, raising=False)
+    monkeypatch.delenv("STAGE3_WEB_PROVIDER", raising=False)
     monkeypatch.delenv(model_config.STAGE3_FLEX_RETRIES_ENV, raising=False)
     monkeypatch.delenv(model_config.STAGE3_FLEX_PAUSE_S_ENV, raising=False)
     monkeypatch.delenv(model_config.STAGE3_FLEX_HOLD_ENV, raising=False)

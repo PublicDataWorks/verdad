@@ -70,7 +70,7 @@ VERDAD employs a five-stage pipeline (`src/processing_pipeline/stage_1` ... `sta
 
 **Process:**
 
--   Uses Gemini 2.5 Pro (`gemini-2.5-pro`, falling back to `gemini-2.5-flash` on server errors) with SearXNG web-search tools for fact checking
+-   Uses Gemini with SearXNG by default or [Rozio Web](#stage-3-web-provider) for fact checking
 -   Performs multi-dimensional content evaluation
 -   Snippets with overall confidence >= 95 are routed to Stage 4 review; the rest are marked `Processed`
 
@@ -83,6 +83,19 @@ Structured JSON including:
 -   Emotional tone analysis
 -   Political leaning assessment
 -   Cultural context notes
+
+#### Stage 3 web provider
+
+Leave `STAGE3_WEB_PROVIDER` unset, blank or set to `searxng` for the existing tools, including the optional
+Jina fallback. To try [Rozio Web](https://dash.rozio.com/docs/web/setup), set `STAGE3_WEB_PROVIDER=rozio`
+and supply `ROZIO_API_KEY` in your local `.env` or worker secrets. Start a new Stage 3 run. No prompt import
+is needed. The Parallel prefetch switch and Stage 4 configuration are independent.
+
+With Rozio enabled, Gemini sends search queries, source selections and reading questions to
+`https://api.rozio.com/mcp`. Search finds sources, Open reads pages and PDFs, and Offload answers questions
+about long documents, images and videos. Calls use Rozio credits and run sequentially within a clip.
+See [local evaluation](docs/PROMPT_EVALUATION.md#running-the-harness-locally) to compare runs without
+writing reviews to Supabase.
 
 ### Stage 4: Analysis Review
 

@@ -235,7 +235,7 @@ async def _web_url_read(url: str, start_char: int, max_length: int | None) -> di
     }
 
 
-SEARCH_TOOLS = {searxng_web_search.__name__, jina_web_search.__name__}
+SEARCH_TOOLS = {searxng_web_search.__name__, jina_web_search.__name__, "rozio_search"}
 
 
 def tool_result_urls(tool_name: str, result) -> list[str]:
@@ -248,7 +248,9 @@ def tool_result_urls(tool_name: str, result) -> list[str]:
         return []
     if tool_name in SEARCH_TOOLS:
         return [r.get("url") for r in result.get("results") or [] if isinstance(r, dict) and r.get("url")]
-    if tool_name == web_url_read.__name__:
+    if tool_name == "rozio_offload":
+        return result.get("urls", [])
+    if tool_name in (web_url_read.__name__, "rozio_open"):
         return [result["url"]] if result.get("url") else []
     return []
 
@@ -257,7 +259,7 @@ def tool_result_dates(tool_name: str, result) -> dict[str, str]:
     """URL -> ISO publication date (YYYY-MM-DD) for the results a search tool returned with a date.
 
     SearXNG reports ``publishedDate`` for many news engines (ISO timestamps such as ``2026-09-15T10:00:00``) and
-    ``jina_web_search`` converts Jina's dates to ISO; only the date part is kept. Results without a parseable date,
+    Jina and Rozio convert dates to ISO; only the date part is kept. Results without a parseable date,
     failed calls and page reads contribute nothing.
     """
     if not isinstance(result, dict) or result.get("failed") or tool_name not in SEARCH_TOOLS:

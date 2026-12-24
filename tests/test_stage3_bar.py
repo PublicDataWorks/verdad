@@ -698,6 +698,42 @@ def test_follow_refuses_a_bad_arm(follower):
     assert follower.store.keys("") == []
 
 
+def test_rozio_bar_probes_mcp_records_calls_and_keeps_runs_separate(follower, monkeypatch):
+    from contextlib import asynccontextmanager
+
+    monkeypatch.setenv("STAGE3_WEB_PROVIDER", "rozio")
+    monkeypatch.setenv("ROZIO_API_KEY", "fixture-key")
+    monkeypatch.delenv("SEARXNG_URL")
+    monkeypatch.setattr(bar.web_tools, "SEARXNG_URL", "")
+    monkeypatch.setattr(bar, "searxng_unresponsive", lambda: pytest.fail("unexpected SearXNG probe"))
+    # install_recorder wraps methods on this class.
+    monkeypatch.setattr(bar.rozio, "Rozio", type("TestRozio", (bar.rozio.Rozio,), {}))
+    tools = [SimpleNamespace(name=name) for name in ("search", "open", "offload")]
+    client = AsyncMock()
+    client.list_tools.side_effect = [SimpleNamespace(tools=[]), SimpleNamespace(tools=tools)]
+
+    @asynccontextmanager
+    async def connect(key):
+        yield client
+
+    monkeypatch.setattr(bar.rozio, "connect", connect)
+    bar._check_env()
+    assert follower.run(*AA, "--hours", "0.25") == 0
+    header = json.loads(follower.store.get("header.json"))
+    assert header["web_provider"] == "rozio" and header["pause_engines"] == [bar.PROBE_FAILED]
+    assert [r["unresponsive"] for r in bar._lines(follower.store.get("health.jsonl"))] == [[bar.PROBE_FAILED], []]
+    client.call_tool.assert_not_awaited()
+    search = executors.offered_tools()["rozio_search"]
+    assert FunctionDeclaration.from_callable_with_api_option(callable=search).parameters.required == ["query"]
+    monkeypatch.setattr(bar.rozio, "_request", AsyncMock(return_value={"session_id": "real", "results": []}))
+    calls = []
+    monkeypatch.setattr(bar, "_TOOL_CALLS", SimpleNamespace(get=lambda: calls))
+    asyncio.run(search(query="one"))
+    assert len(calls) == 1 and calls[0]["tool"] == "rozio_search" and "real" not in str(calls)
+    monkeypatch.delenv("STAGE3_WEB_PROVIDER")
+    assert follower.run(*AA, "--hours", "0.25") == bar.REFUSED
+
+
 def test_follow_writes_the_header_with_the_rules_before_the_first_clip(follower, monkeypatch):
     monkeypatch.setattr(
         bar, "load_candidate_from_dir", lambda d: ACTIVE_PROMPT | {"id": f"tree:{d}", "user_prompt": "b"}
