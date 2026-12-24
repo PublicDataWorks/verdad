@@ -699,7 +699,8 @@ refuses the production project unless `--allow-production` is passed.
   per relation, and a dropped index's files stay until VACUUM or `SELECT pgroonga_vacuum();`.
 - **Pipeline searches run SearXNG's `general` engines only** (no category is sent). Google, DuckDuckGo and Qwant
   CAPTCHA our Fly IP and Bing returns it junk (Sep 2026), so `searxng/config/settings.yml` also puts Google News,
-  Bing News, Reuters and full-text Wikipedia (`mediawiki`, en + es) in `general` (VER-411).
+  Bing News, Reuters and full-text Wikipedia (`mediawiki`, en + es) in `general` (VER-411). Google, Google News and
+  Brave are switched off (VER-554): on the 2026.12.23 image their result links have no host.
 - **Stage 3 can fall back to Jina search** (`jina_web_search`, VER-415) when SearXNG found nothing relevant: offered
   only when the `JINA_API_KEY` secret is set, after a SearXNG search, at most once per analysis, in `no-content`
   mode (a flat 10k prepaid tokens per search; with page text one search cost ~120k). Out of tokens = the call fails

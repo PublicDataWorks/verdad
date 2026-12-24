@@ -29,9 +29,10 @@ outgoing:
 
 engines:
   # Web Search
+  # VER-554: on 2026.12.23 google, google news and brave return redirect links with no host; off until fixed upstream
   - name: google
     engine: google
-    disabled: false
+    disabled: true
   - name: bing
     engine: bing
     disabled: false
@@ -40,7 +41,7 @@ engines:
     disabled: false
   - name: brave
     engine: brave
-    disabled: false
+    disabled: true
   - name: qwant
     engine: qwant
     disabled: false
@@ -53,7 +54,7 @@ engines:
   # VER-411: also general, since the pipeline sends no category
   - name: google news
     engine: google_news
-    disabled: false
+    disabled: true
     categories: [general, news]
   - name: bing news
     engine: bing_news
