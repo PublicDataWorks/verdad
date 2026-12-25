@@ -1,7 +1,7 @@
 import copy
 import json
 
-from processing_pipeline.kb_sources import url_key, urls_in_text
+from processing_pipeline.kb_sources import url_key, url_without_glued_prose, urls_in_text
 from processing_pipeline.stage_3.models import (
     EVIDENCE_CAP_MAX_SCORE,
     EVIDENCE_GATE_NOTE_PREFIX,
@@ -27,6 +27,11 @@ def _stage_3_recorded_urls(stage_3_evidence) -> set[str]:
                 keys.add(url_key(result.get("url")))
     keys.discard("")
     return keys
+
+
+def _cited_url_was_observed(url: str, admissible: set[str]) -> bool:
+    """``url_was_observed`` for a URL read out of prose: the whole URL first, then without a glued word."""
+    return url_was_observed(url, admissible) or url_was_observed(url_without_glued_prose(url), admissible)
 
 
 def _visible_texts(response: dict) -> list[tuple[str, str]]:
@@ -115,13 +120,13 @@ def check_stage_4_citations(
     cited = []
     for where, text in _visible_texts(result):
         for url in urls_in_text(text):
-            cited.append({"url": url, "where": where, "observed": url_was_observed(url, admissible)})
+            cited.append({"url": url, "where": where, "observed": _cited_url_was_observed(url, admissible)})
     unobserved = sorted({c["url"] for c in cited if not c["observed"] and is_article_url(c["url"])})
     web_research_unobserved = sorted(
         {
             url
             for url in urls_in_text(metadata.get("web_research"))
-            if is_article_url(url) and not url_was_observed(url, admissible)
+            if is_article_url(url) and not _cited_url_was_observed(url, admissible)
         }
     )
     retrieval = _retrieval(tool_record)

@@ -1,5 +1,7 @@
 import json
 
+import pytest
+
 from processing_pipeline.kb_sources import url_key
 from processing_pipeline.stage_3.models import EVIDENCE_GATE_NOTE_PREFIX, strip_pipeline_note
 from processing_pipeline.stage_4.citation_check import CITATION_CHECK_NOTE_PREFIX, check_stage_4_citations
@@ -82,6 +84,36 @@ class TestCheckStage4Citations:
 
         assert check["applied"] is False and check["unobserved"] == []
         assert result["confidence_scores"]["overall"] == 97
+
+    @pytest.mark.parametrize(
+        "url, glued",
+        [
+            (REAL, "—as AP reported."),
+            (REAL, ".” Then more."),
+            (REAL, "’ he said."),
+            (REAL, "» y más."),
+            ("https://en.wikipedia.org/wiki/Russo–Ukrainian_War", "—as noted."),
+        ],
+    )
+    def test_dash_or_closing_quote_glued_to_a_returned_url_does_not_cap_ver_550(self, url, glued):
+        result, check = _check(_review(f"Confirmed by {url}{glued}"), _metadata([url_key(url)]))
+
+        assert check["applied"] is False and check["unobserved"] == []
+        assert check["cited"][0]["observed"] is True
+        assert result["confidence_scores"]["overall"] == 97
+
+    def test_dash_glued_to_a_url_no_tool_returned_still_caps_ver_550(self):
+        result, check = _check(_review(f"Debunked by {FAKE}—as AP reported."), _metadata([url_key(REAL)]))
+
+        assert check["applied"] is True and check["unobserved"] == [f"{FAKE}—as"]
+        assert result["confidence_scores"]["overall"] == 40
+
+    @pytest.mark.parametrize("longer", [f"{REAL}–iraq-war-9z8y7x", f"{REAL}—iraq-war-9z8y7x", f"{REAL}–iraq"])
+    def test_longer_url_that_continues_a_returned_one_past_a_dash_still_caps_ver_550(self, longer):
+        result, check = _check(_review(f"Debunked by {longer} today."), _metadata([url_key(REAL)]))
+
+        assert check["applied"] is True and check["unobserved"] == [longer]
+        assert result["confidence_scores"]["overall"] == 40
 
     def test_decoded_spelling_of_a_percent_encoded_url_does_not_cap_ver_555(self):
         observed = url_key("https://www.aa.com.tr/ru/%D0%BC%D0%B8%D1%80/4169566")

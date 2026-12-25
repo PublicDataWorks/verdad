@@ -91,6 +91,14 @@ def _trim_url(found: str) -> str:
     return found.rstrip(_URL_TRAILING_CHARS)
 
 
+# A word that prose glued to the end of a URL with an em dash or closing quote ("…/64718139—as", "…/abc.”").
+_GLUED_PROSE_TAIL_RE = re.compile(r"[—”’»][^\W\d_]*$")
+
+
+def url_without_glued_prose(url: str) -> str:
+    return _GLUED_PROSE_TAIL_RE.sub("", url).rstrip(_URL_TRAILING_CHARS)
+
+
 def urls_in_text(text) -> list[str]:
     """Every http(s) URL in ``text`` in order of first appearance, trailing prose punctuation dropped."""
     return list(dict.fromkeys(_trim_url(found) for found in _URL_IN_TEXT.findall(text or "")))
