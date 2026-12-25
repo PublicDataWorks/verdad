@@ -498,8 +498,12 @@ def cited_url_keys(verification_evidence: dict | None) -> set[str]:
 
 
 def url_was_observed(url, observed_urls: set[str]) -> bool:
-    """True when ``url`` names a page in ``observed_urls`` (a set of ``url_key`` values); see ``url_key``."""
-    return url_key(url) in observed_urls
+    """True when ``url`` names a page in ``observed_urls`` (a set of ``url_key`` values); see ``url_key``.
+
+    A key that an observed one continues with ``'`` counts too: ``urls_in_text`` cuts a URL at an apostrophe.
+    """
+    key = url_key(url)
+    return key in observed_urls or any(seen.startswith(f"{key}'") for seen in observed_urls)
 
 
 def _model_dated_before(result: dict, boundary: date) -> bool:

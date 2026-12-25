@@ -57,6 +57,23 @@ class TestUrlKey:
         assert url_key("https://example.com:8443/a") == "example.com:8443/a"
         assert url_key("https://example.com:notaport/a") == ""
 
+    @pytest.mark.parametrize(
+        "cited, observed",
+        [
+            ("https://www.aa.com.tr/ru/мир/4169566", "https://www.aa.com.tr/ru/%D0%BC%D0%B8%D1%80/4169566"),
+            (
+                "https://en.wikipedia.org/wiki/Goetia_(magic)#Ars_Goetia",
+                "https://en.wikipedia.org/wiki/Goetia_%28magic%29",
+            ),
+            (
+                "https://www.yahoo.com/news/articles/call-023137888.html",
+                "https://www.yahoo.com/news/articles/call-023137888.html?googsrc=ai-uk",
+            ),
+        ],
+    )
+    def test_same_page_under_another_spelling_shares_a_key_ver_555(self, cited, observed):
+        assert url_key(cited) == url_key(observed) != ""
+
 
 class TestUrlInText:
     RESEARCH = "Found: https://apnews.com/article/abc/ and (https://www.reuters.com/x?y=1). Nothing else."
@@ -97,3 +114,16 @@ class TestUrlInText:
     def test_urls_in_text_keeps_balanced_parentheses(self):
         text = "(see https://en.wikipedia.org/wiki/Rubio_(politician)). Then (https://x.com/a)."
         assert urls_in_text(text) == ["https://en.wikipedia.org/wiki/Rubio_(politician)", "https://x.com/a"]
+
+    @pytest.mark.parametrize(
+        "text, url",
+        [
+            ("(https://www.bbc.com/news/64718139)—as the BBC reported", "https://www.bbc.com/news/64718139"),
+            (
+                "- **URL:** https://kyivindependent.com/fact-check-call/\\",
+                "https://kyivindependent.com/fact-check-call/",
+            ),
+        ],
+    )
+    def test_urls_in_text_drops_text_glued_to_a_url_ver_555(self, text, url):
+        assert urls_in_text(text) == [url]
