@@ -91,6 +91,14 @@ def _trim_url(found: str) -> str:
     return found.rstrip(_URL_TRAILING_CHARS)
 
 
+# Prose glues text to a URL with these ("…/64718139—as"), yet a URL can hold them (Wikipedia en dash titles).
+_PROSE_GLUE_RE = re.compile("[—–”’»]")
+
+
+def url_cuts_before_glued_prose(url: str) -> list[str]:
+    return [url[: glue.start()].rstrip(_URL_TRAILING_CHARS) for glue in _PROSE_GLUE_RE.finditer(url)]
+
+
 def urls_in_text(text) -> list[str]:
     """Every http(s) URL in ``text`` in order of first appearance, trailing prose punctuation dropped."""
     return list(dict.fromkeys(_trim_url(found) for found in _URL_IN_TEXT.findall(text or "")))
