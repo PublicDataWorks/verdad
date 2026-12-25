@@ -89,7 +89,6 @@ class TestCheckStage4Citations:
         "url, glued",
         [
             (REAL, "—as AP reported."),
-            (REAL, "–as AP reported."),
             (REAL, ".” Then more."),
             (REAL, "’ he said."),
             (REAL, "» y más."),
@@ -107,6 +106,13 @@ class TestCheckStage4Citations:
         result, check = _check(_review(f"Debunked by {FAKE}—as AP reported."), _metadata([url_key(REAL)]))
 
         assert check["applied"] is True and check["unobserved"] == [f"{FAKE}—as"]
+        assert result["confidence_scores"]["overall"] == 40
+
+    @pytest.mark.parametrize("longer", [f"{REAL}–iraq-war-9z8y7x", f"{REAL}—iraq-war-9z8y7x", f"{REAL}–iraq"])
+    def test_longer_url_that_continues_a_returned_one_past_a_dash_still_caps_ver_550(self, longer):
+        result, check = _check(_review(f"Debunked by {longer} today."), _metadata([url_key(REAL)]))
+
+        assert check["applied"] is True and check["unobserved"] == [longer]
         assert result["confidence_scores"]["overall"] == 40
 
     def test_decoded_spelling_of_a_percent_encoded_url_does_not_cap_ver_555(self):

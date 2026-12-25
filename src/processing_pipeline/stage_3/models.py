@@ -7,13 +7,7 @@ from urllib.parse import parse_qsl, urlsplit
 
 from pydantic import BaseModel, Field
 
-from processing_pipeline.kb_sources import (
-    is_http_url,
-    parse_iso_date,
-    strip_tracking_params,
-    url_cuts_before_glued_prose,
-    url_key,
-)
+from processing_pipeline.kb_sources import is_http_url, parse_iso_date, strip_tracking_params, url_key
 from processing_pipeline.temporal_context import BREAKING_NEWS_WINDOW_HOURS
 
 
@@ -507,12 +501,9 @@ def url_was_observed(url, observed_urls: set[str]) -> bool:
     """True when ``url`` names a page in ``observed_urls`` (a set of ``url_key`` values); see ``url_key``.
 
     A key that an observed one continues with ``'`` counts too: ``urls_in_text`` cuts a URL at an apostrophe.
-    So does a URL whose part before a glued dash or closing quote was observed (``…/64718139—as``).
     """
     key = url_key(url)
-    if key in observed_urls or any(seen.startswith(f"{key}'") for seen in observed_urls):
-        return True
-    return isinstance(url, str) and any(url_key(cut) in observed_urls for cut in url_cuts_before_glued_prose(url))
+    return key in observed_urls or any(seen.startswith(f"{key}'") for seen in observed_urls)
 
 
 def _model_dated_before(result: dict, boundary: date) -> bool:

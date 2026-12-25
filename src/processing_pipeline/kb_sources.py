@@ -91,12 +91,12 @@ def _trim_url(found: str) -> str:
     return found.rstrip(_URL_TRAILING_CHARS)
 
 
-# Prose glues text to a URL with these ("…/64718139—as"), yet a URL can hold them (Wikipedia en dash titles).
-_PROSE_GLUE_RE = re.compile("[—–”’»]")
+# A word that prose glued to the end of a URL with an em dash or closing quote ("…/64718139—as", "…/abc.”").
+_GLUED_PROSE_TAIL_RE = re.compile(r"[—”’»][^\W\d_]*$")
 
 
-def url_cuts_before_glued_prose(url: str) -> list[str]:
-    return [url[: glue.start()].rstrip(_URL_TRAILING_CHARS) for glue in _PROSE_GLUE_RE.finditer(url)]
+def url_without_glued_prose(url: str) -> str:
+    return _GLUED_PROSE_TAIL_RE.sub("", url).rstrip(_URL_TRAILING_CHARS)
 
 
 def urls_in_text(text) -> list[str]:
