@@ -1,5 +1,6 @@
 import json
 
+from processing_pipeline.kb_sources import url_key
 from processing_pipeline.stage_3.models import EVIDENCE_GATE_NOTE_PREFIX, strip_pipeline_note
 from processing_pipeline.stage_4.citation_check import CITATION_CHECK_NOTE_PREFIX, check_stage_4_citations
 
@@ -74,6 +75,33 @@ class TestCheckStage4Citations:
         review = _review("See https://www.apnews.com/article/rubio-secretary-state-1a2b3c/.")
         _, check = _check(review, _metadata(["apnews.com/article/rubio-secretary-state-1a2b3c"]))
         assert check["applied"] is False
+
+    def test_text_glued_to_a_returned_url_does_not_cap_ver_555(self):
+        review = _review(f"Confirmed ({REAL})—as AP reported.")
+        result, check = _check(review, _metadata([url_key(REAL)]))
+
+        assert check["applied"] is False and check["unobserved"] == []
+        assert result["confidence_scores"]["overall"] == 97
+
+    def test_decoded_spelling_of_a_percent_encoded_url_does_not_cap_ver_555(self):
+        observed = url_key("https://www.aa.com.tr/ru/%D0%BC%D0%B8%D1%80/4169566")
+        result, check = _check(_review("Confirmed by https://www.aa.com.tr/ru/мир/4169566."), _metadata([observed]))
+
+        assert check["applied"] is False and check["unobserved"] == []
+        assert result["confidence_scores"]["overall"] == 97
+
+    def test_url_cut_at_an_apostrophe_matches_the_returned_url_ver_555(self):
+        full = "https://media.defense.gov/0/FACT-SHEET-THE-DEPARTMENT-OF-DEFENSE'S-PROGRAM.PDF"
+        result, check = _check(_review(f"Listed in {full} since 2022."), _metadata([url_key(full)]))
+
+        assert check["applied"] is False and check["unobserved"] == []
+        assert result["confidence_scores"]["overall"] == 97
+
+    def test_url_that_only_starts_like_a_returned_url_still_caps_ver_555(self):
+        result, check = _check(_review(f"Confirmed by {REAL[:-6]}."), _metadata([url_key(REAL)]))
+
+        assert check["applied"] is True and check["unobserved"] == [REAL[:-6]]
+        assert result["confidence_scores"]["overall"] == 40
 
     def test_parenthesised_urls(self):
         review = _review("Per Wikipedia (https://en.wikipedia.org/wiki/Rubio_(politician)) he was confirmed.")

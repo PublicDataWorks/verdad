@@ -2,7 +2,7 @@
 
 import re
 from datetime import date
-from urllib.parse import parse_qsl, urlencode, urlparse, urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlsplit
 
 VALID_SOURCE_TYPES = frozenset(
     {"tier1_wire_service", "tier1_factchecker", "tier2_major_news", "tier3_regional_news", "official_source", "other"}
@@ -39,26 +39,26 @@ def parse_iso_date(value) -> date | None:
 
 # Prose and markdown glue a URL to what follows it ("...article/abc.", "**https://x.com/a**"); none of these
 # characters end a real article URL, so they are dropped before comparing.
-_URL_TRAILING_CHARS = ".,;:!?*_'\"`…"
+_URL_TRAILING_CHARS = ".,;:!?*_'\"`…\\"
 
 
 def normalize_url(url: str) -> str:
     return url.strip().rstrip(_URL_TRAILING_CHARS).lower().rstrip("/")
 
 
-_TRACKING_PARAM_RE = re.compile(r"^(utm_|fbclid$|gclid$)", re.IGNORECASE)
+_TRACKING_PARAM_RE = re.compile(r"^(utm_|fbclid$|gclid$|googsrc$)", re.IGNORECASE)
 _DEFAULT_PORTS = {"http": 80, "https": 443}
 
 
 def strip_tracking_params(query: str) -> str:
-    """The query string without ``utm_*``, ``fbclid`` and ``gclid``; a feed adds those, the model drops them."""
+    """The query string without ``utm_*``, ``fbclid``, ``gclid`` and ``googsrc``; the model drops those."""
     kept = [(k, v) for k, v in parse_qsl(query, keep_blank_values=True) if not _TRACKING_PARAM_RE.match(k)]
     return urlencode(kept)
 
 
 def url_key(url) -> str:
     """A comparison key for "the same page": no scheme, fragment, leading ``www.``, trailing slash, default port
-    or tracking parameters; lowercase host.
+    or tracking parameters; lowercase host; percent-decoded path (``/wiki/X_%28y%29`` is ``/wiki/X_(y)``).
 
     ``https://www.Reuters.com/world/x/?utm_source=rss`` and ``http://reuters.com/world/x#top`` share a key.
     Returns "" for anything that is not an http(s) URL, which never matches a real key.
@@ -73,7 +73,7 @@ def url_key(url) -> str:
         return ""
     if port and port != _DEFAULT_PORTS.get(parts.scheme.lower()):
         host = f"{host}:{port}"
-    key = host + parts.path.rstrip("/")
+    key = host + unquote(parts.path).rstrip("/")
     query = strip_tracking_params(parts.query)
     if query:
         key += "?" + query
@@ -81,11 +81,14 @@ def url_key(url) -> str:
 
 
 def _trim_url(found: str) -> str:
-    # a closing parenthesis belongs to the URL only when it balances one ("/wiki/X_(y)" yes, "(see https://x/a)" no)
-    url = found.rstrip(_URL_TRAILING_CHARS)
-    while url.endswith(")") and url.count(")") > url.count("("):
-        url = url[:-1].rstrip(_URL_TRAILING_CHARS)
-    return url
+    # a closing parenthesis belongs to the URL only when it balances one ("/wiki/X_(y)" yes, "(see https://x/a)—as" no)
+    depth = 0
+    for index, char in enumerate(found):
+        depth += (char == "(") - (char == ")")
+        if depth < 0:
+            found = found[:index]
+            break
+    return found.rstrip(_URL_TRAILING_CHARS)
 
 
 def urls_in_text(text) -> list[str]:
