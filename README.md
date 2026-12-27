@@ -90,7 +90,7 @@ Structured JSON including:
 
 **Process:**
 
--   A Google ADK agent pipeline on Gemini 2.5 Pro: knowledge-base researcher and web researcher (SearXNG via MCP) run in parallel, a reviewer revises the analysis, a knowledge-base updater records new findings
+-   A Google ADK agent pipeline runs knowledge-base and web research in parallel, then a reviewer revises the analysis. Web research uses SearXNG by default or [Rozio Web](#stage-4-web-provider) via MCP.
 -   The original Stage 3 analysis is kept in `snippets.previous_analysis`
 
 **Output:** revised analysis, grounding metadata and `reviewed_by` on the snippet; labels assigned from the final categories
@@ -268,7 +268,24 @@ All environment variables, with a one-line explanation each, are listed in [`.en
 -   `OPENAI_API_KEY`: OpenAI key for `text-embedding-3-large` (stage 5, knowledge-base retrieval)
 -   `R2_*`: Cloudflare R2 storage configuration
 -   `SUPABASE_URL`, `SUPABASE_KEY`: Supabase database configuration
--   `SEARXNG_URL`: SearXNG instance for web search (stages 3 and 4)
+-   `SEARXNG_URL`: SearXNG instance for Stage 3 and the default Stage 4 web researcher
+
+#### Stage 4 web provider
+
+Leave `STAGE4_WEB_PROVIDER` unset, blank or set to `searxng` to use the existing SearXNG MCP server.
+To try [Rozio Web](https://dash.rozio.com/docs/web/setup) in Stage 4, set `STAGE4_WEB_PROVIDER=rozio`
+and supply `ROZIO_API_KEY` in your local `.env` or worker secrets. Start a new review flow to pick up the settings.
+No prompt import or additional dependencies are required. Stage 3 keeps its own tools.
+
+The web researcher sends its search queries, source selections and reading questions to
+`https://api.rozio.com/mcp`. Calls use the account's credits. Search finds sources, Open reads pages and PDFs,
+and Offload answers focused questions about long documents, images and videos. Tool calls run one at a time
+within each review. Concurrent workers share the account limit. There is no automatic switch to SearXNG.
+
+For comparison, use separate development copies of the same Stage 3 analysis with the same model and prompts.
+The Stage 4 command below **writes the review to Supabase**. Compare the web research, observed URLs in
+`grounding_metadata.stage_4_tool_record`, and citation checks alongside the verdict. A generated answer alone
+cannot establish a new citation.
 
 ### Running the Pipeline
 

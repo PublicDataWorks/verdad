@@ -1,4 +1,5 @@
 import os
+from functools import partial
 
 from google.adk.agents import LlmAgent, ParallelAgent, SequentialAgent
 from google.adk.agents.callback_context import CallbackContext
@@ -22,6 +23,7 @@ from processing_pipeline.model_config import (
 from processing_pipeline.stage_4 import constants
 from processing_pipeline.stage_4.flex_model import FlexGemini
 from processing_pipeline.stage_4.models import ReviewAnalysisOutput
+from processing_pipeline.stage_4.rozio import RozioToolset, rozio_api_key, rozio_instruction
 from processing_pipeline.stage_4.tools import (
     deactivate_knowledge_entry,
     search_knowledge_base,
@@ -52,14 +54,32 @@ def reviewer_thinking(model: ModelName) -> types.ThinkingConfig | None:
     return thinking_config(model, level=level)
 
 
-def force_first_search(callback_context: CallbackContext, llm_request: LlmRequest) -> None:
+def force_first_search(
+    callback_context: CallbackContext, llm_request: LlmRequest, *, search_tool: str = "searxng_web_search"
+) -> None:
     """Make the first model turn a search call; Flash otherwise narrates a search report from memory (VER-406)."""
     if any(part.function_response for content in llm_request.contents for part in content.parts or []):
         return
     llm_request.config.tool_config = types.ToolConfig(
         function_calling_config=types.FunctionCallingConfig(
-            mode=types.FunctionCallingConfigMode.ANY, allowed_function_names=["searxng_web_search"]
+            mode=types.FunctionCallingConfigMode.ANY, allowed_function_names=[search_tool]
         )
+    )
+
+
+def _searxng_toolset():
+    return GeminiSafeMcpToolset(
+        connection_params=StdioConnectionParams(
+            server_params=StdioServerParameters(
+                command="npx",
+                args=["-y", "mcp-searxng@2.2.0"],  # pinned: an unpinned npx pulls whatever is latest at boot
+                env={"SEARXNG_URL": os.environ.get("SEARXNG_URL", "")},
+            ),
+            timeout=60,
+        ),
+        tool_filter=["searxng_web_search", "web_url_read"],
+        # VER-392: time-range queries return nothing while only bing answers, and the model sent one every time
+        hidden_args={"searxng_web_search": {"time_range"}},
     )
 
 
@@ -76,23 +96,18 @@ def build_review_pipeline(
         reviewer_flex_retries: Flex retries per reviewer call; None keeps the reviewer on the standard tier.
 
     Returns:
-        tuple: (review_pipeline, searxng_toolset)
+        tuple: (review_pipeline, web_toolset)
             - review_pipeline: SequentialAgent for the full review
-            - searxng_toolset: McpToolset that must be closed after use
+            - web_toolset: McpToolset that must be closed after use
     """
-    searxng_toolset = GeminiSafeMcpToolset(
-        connection_params=StdioConnectionParams(
-            server_params=StdioServerParameters(
-                command="npx",
-                args=["-y", "mcp-searxng@2.2.0"],  # pinned: an unpinned npx pulls whatever is latest at boot
-                env={"SEARXNG_URL": os.environ.get("SEARXNG_URL", "")},
-            ),
-            timeout=60,
-        ),
-        tool_filter=["searxng_web_search", "web_url_read"],
-        # VER-392: time-range queries return nothing while only bing answers, and the model sent one every time
-        hidden_args={"searxng_web_search": {"time_range"}},
-    )
+    web_instruction = prompt_versions["web_researcher"]["system_instruction"]
+    if api_key := rozio_api_key():
+        web_toolset = RozioToolset(api_key)
+        web_instruction = rozio_instruction(web_instruction)
+        first_search = partial(force_first_search, search_tool="search")
+    else:
+        web_toolset = _searxng_toolset()
+        first_search = force_first_search
 
     # Research agents and KB updater default to Flash: Pro invented citations several times more often (VER-391,
     # PR #122). STAGE4_RESEARCHER_MODEL / STAGE4_KB_WRITER_MODEL override them (model_config.py).
@@ -112,10 +127,10 @@ def build_review_pipeline(
         name="web_researcher",
         description="Performs web-based fact-checking using search engines and source reading.",
         model=_model(researcher_model),
-        instruction=prompt_versions["web_researcher"]["system_instruction"],
-        tools=[searxng_toolset],
+        instruction=web_instruction,
+        tools=[web_toolset],
         output_key="web_research",
-        before_model_callback=force_first_search,
+        before_model_callback=first_search,
     )
 
     # Agent 3: Analysis Reviewer — produces revised analysis JSON
@@ -158,4 +173,4 @@ def build_review_pipeline(
         sub_agents=[research_agent, analysis_reviewer, *([kb_updater] if constants.KB_UPDATER_ENABLED else [])],
     )
 
-    return review_pipeline, searxng_toolset
+    return review_pipeline, web_toolset

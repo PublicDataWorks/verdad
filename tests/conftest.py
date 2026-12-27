@@ -46,6 +46,8 @@ def production_default_models(monkeypatch):
     monkeypatch.delenv(model_config.STAGE3_PROMPT_CACHE_ENV, raising=False)
     monkeypatch.delenv(model_config.STAGE4_REVIEWER_SERVICE_TIER_ENV, raising=False)
     monkeypatch.delenv(model_config.STAGE4_REVIEWER_FLEX_RETRIES_ENV, raising=False)
+    monkeypatch.delenv("STAGE4_WEB_PROVIDER", raising=False)
+    monkeypatch.delenv("ROZIO_API_KEY", raising=False)
 
 
 @pytest.fixture(autouse=True)
