@@ -7,6 +7,7 @@ This module provides McpToolset/McpTool subclasses that:
 - Convert integer enum values to strings in tool schemas before Gemini sees them
 - Convert string enum values back to integers when calling the MCP server
 - Hide named arguments from the model (schema and call), e.g. searxng's time_range (VER-392)
+- Answer a failed web_url_read through Jina's reader (VER-556)
 """
 
 import copy
@@ -19,6 +20,9 @@ from google.adk.tools.mcp_tool.mcp_toolset import McpToolset
 from google.adk.tools.mcp_tool.mcp_session_manager import retry_on_errors
 from google.adk.tools.tool_context import ToolContext
 from mcp.types import ListToolsResult
+
+from processing_pipeline.stage_4.read_fallback import jina_read_result
+from processing_pipeline.stage_4.tool_record import READ_TOOL, read_failed
 
 
 def _coerce_int_enums_to_str(
@@ -102,7 +106,18 @@ class GeminiSafeMcpTool(McpTool):
     async def run_async(self, *, args: dict[str, Any], tool_context: ToolContext) -> Any:
         visible_args = {k: v for k, v in args.items() if k not in self._hidden_args}
         converted_args = _coerce_str_args_to_int(visible_args, self._int_enum_paths)
-        return await super().run_async(args=converted_args, tool_context=tool_context)
+        if self.name != READ_TOOL:
+            return await super().run_async(args=converted_args, tool_context=tool_context)
+        try:
+            result = await super().run_async(args=converted_args, tool_context=tool_context)
+        except Exception:
+            fallback = await jina_read_result(converted_args)
+            if fallback is None:
+                raise
+            return fallback
+        if read_failed(result):
+            return await jina_read_result(converted_args) or result
+        return result
 
 
 class GeminiSafeMcpToolset(McpToolset):

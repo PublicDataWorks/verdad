@@ -130,7 +130,7 @@ ppa.launchpadcontent.net
 | `downloads.sentry-cdn.com` | sentry-cli's binary download when the npm optional dependency is not used |
 | `api.openai.com` | embeddings (stage 5, KB retrieval) in `run_stage.py` / `evaluate_prompt.py` runs |
 | `s.jina.ai` | stage 3 `jina_web_search` fallback (only when `JINA_API_KEY` is set) |
-| `r.jina.ai` | stage 3 `web_url_read` fallback when its own fetch fails (only when `JINA_API_KEY` is set, VER-497) |
+| `r.jina.ai` | stage 3 and stage 4 `web_url_read` fallback when its own fetch fails (only when `JINA_API_KEY` is set, VER-497, VER-556) |
 | `api.parallel.ai` | stage 3 source pre-fetch (only when `STAGE3_PREFETCH_SOURCES` is on, VER-481) |
 | `ppa.launchpadcontent.net` | deadsnakes PPA, only if the image lacks Python 3.11 and uv cannot download one |
 
@@ -209,7 +209,7 @@ importer writes the `prompt_versions` table, which CI normally does on merge.
 | `OPENAI_API_KEY` | stage 5 embeddings, KB retrieval | OpenAI dashboard > API keys (project-scoped key) | billable |
 | `R2_ENDPOINT_URL`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME` | audio download/upload in stages 1-3 | Cloudflare dashboard > R2 > Manage API tokens. A token with Object Read only on the bucket is enough for analysis runs. | write access can overwrite or delete recordings |
 | `SEARXNG_URL` | stage 3 tools, stage 4 web researcher | `https://verdad-searxng.fly.dev` | none |
-| `JINA_API_KEY` | optional stage 3 Jina fallback (VER-415) | Jina dashboard | spends prepaid tokens |
+| `JINA_API_KEY` | optional Jina fallback: stage 3 search (VER-415), stage 3 and 4 page reads (VER-497, VER-556) | Jina dashboard | spends prepaid tokens |
 | `PARALLEL_API_KEY` | optional stage 3 source pre-fetch, read only when `STAGE3_PREFETCH_SOURCES` is on (VER-481) | Parallel dashboard | billable: 0.001 USD per analyzed clip |
 
 ### Optional overrides (not secrets)
