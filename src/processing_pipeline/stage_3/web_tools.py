@@ -11,6 +11,8 @@ from processing_pipeline.kb_sources import parse_iso_date
 
 SEARXNG_URL = os.environ.get("SEARXNG_URL", "")
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
+# Wikipedia and PolitiFact answer 403 to aiohttp's default User-Agent (VER-497).
+READ_USER_AGENT = "factcheck-research-reader/1.0 (page reader for a news fact-checking pipeline)"
 
 JINA_SEARCH_URL = "https://s.jina.ai/"
 JINA_TIMEOUT = aiohttp.ClientTimeout(total=20)
@@ -214,7 +216,7 @@ async def _web_url_read(url: str, start_char: int, max_length: int | None) -> di
     async with aiohttp.ClientSession(
         timeout=HTTP_TIMEOUT, connector=aiohttp.TCPConnector(ssl=_ssl_context)
     ) as session:
-        async with session.get(url) as response:
+        async with session.get(url, headers={"User-Agent": READ_USER_AGENT}) as response:
             response.raise_for_status()
             html_content = await response.text()
 
