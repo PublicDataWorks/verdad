@@ -112,3 +112,32 @@ def test_url_read_fails_with_the_site_error_when_jina_itself_fails(monkeypatch):
     monkeypatch.setenv("JINA_API_KEY", "test-key")
     result = read({PAGE: PermissionError("403"), JINA_PAGE: TimeoutError("jina timeout")}, [])
     assert result["failed"] is True and result["error"] == "PermissionError: 403"
+
+
+def read_long_page(monkeypatch, extra, **kwargs):
+    async def fetch(url):
+        return "a" * (web_tools.READ_MAX_CHARS + extra)
+
+    monkeypatch.setattr(web_tools, "_fetch_markdown", fetch)
+    return asyncio.run(web_tools.web_url_read(PAGE, **kwargs))
+
+
+def test_url_read_cuts_a_long_page_and_says_so(monkeypatch):
+    result = read_long_page(monkeypatch, 500)
+
+    assert len(result["content"]) == web_tools.READ_MAX_CHARS
+    assert result["truncated"] is True and result["total_chars"] == web_tools.READ_MAX_CHARS + 500
+    assert f"{web_tools.READ_MAX_CHARS:,}" in web_tools.web_url_read.__doc__
+
+
+def test_url_read_reads_on_from_start_char(monkeypatch):
+    result = read_long_page(monkeypatch, 500, start_char=web_tools.READ_MAX_CHARS)
+
+    assert result == {"url": PAGE, "content": "a" * 500}
+
+
+def test_url_read_keeps_an_explicit_max_length_above_the_default(monkeypatch):
+    result = read_long_page(monkeypatch, 500, max_length=web_tools.READ_MAX_CHARS + 100)
+
+    assert len(result["content"]) == web_tools.READ_MAX_CHARS + 100
+    assert result["truncated"] is True

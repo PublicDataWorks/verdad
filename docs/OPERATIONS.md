@@ -711,6 +711,8 @@ refuses the production project unless `--allow-production` is passed.
   when the site still refuses (AP, Reuters: 401/403) and `JINA_API_KEY` is set it asks `r.jina.ai` for the page
   text (`X-Return-Format: text`, about 2k prepaid tokens an article). The flow log has one line per such read:
   `[web_tools] web_url_read used the Jina reader for <url>`. Both failing = the site's own error, as before.
+  A read returns 100,000 characters (`READ_MAX_CHARS`) unless the model asks for another `max_length`; a longer
+  page comes back with `truncated` and `total_chars`, and the model reads on with `start_char`.
 - **Stage 4 does not write to the knowledge base** since 2026-09-25 (VER-412): `KB_UPDATER_ENABLED`
   (`stage_4/constants.py`) is `False`, so the review pipeline runs without `kb_updater`. The KB is still read,
   but since 2026-09-28 (VER-413) it holds only the 18 analyst-written entries: every pipeline-written entry was

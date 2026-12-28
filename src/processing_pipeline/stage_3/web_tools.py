@@ -13,6 +13,8 @@ SEARXNG_URL = os.environ.get("SEARXNG_URL", "")
 HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
 # Wikipedia and PolitiFact answer 403 to aiohttp's default User-Agent (VER-497).
 READ_USER_AGENT = "factcheck-research-reader/1.0 (page reader for a news fact-checking pipeline)"
+# Bounds what one read sends the model: Wikipedia pages run to 750k characters.
+READ_MAX_CHARS = 100_000
 
 JINA_SEARCH_URL = "https://s.jina.ai/"
 JINA_READER_URL = "https://r.jina.ai/"
@@ -199,10 +201,12 @@ async def web_url_read(
     Args:
         url: The URL to read content from.
         start_char: Starting character position for content extraction.
-        max_length: Maximum number of characters to return.
+        max_length: Maximum number of characters to return; 100,000 when omitted.
 
     Returns:
         A dictionary with the URL and its content converted to markdown.
+        When the page is longer than what was returned the dictionary has
+        truncated=true and total_chars: call again with start_char to read on.
         When the page could not be fetched the dictionary has failed=true,
         an error message and empty content.
     """
@@ -226,15 +230,15 @@ async def _web_url_read(url: str, start_char: int, max_length: int | None) -> di
             raise site_error from None
         print(f"[web_tools] web_url_read used the Jina reader for {url!r} after {type(site_error).__name__}")
 
+    total_chars = len(markdown)
     if start_char > 0:
         markdown = markdown[start_char:]
-    if max_length is not None and max_length > 0:
-        markdown = markdown[:max_length]
+    markdown = markdown[: max_length if max_length is not None and max_length > 0 else READ_MAX_CHARS]
 
-    return {
-        "url": url,
-        "content": markdown,
-    }
+    result = {"url": url, "content": markdown}
+    if max(start_char, 0) + len(markdown) < total_chars:
+        result |= {"truncated": True, "total_chars": total_chars}
+    return result
 
 
 async def _fetch_markdown(url: str) -> str:
