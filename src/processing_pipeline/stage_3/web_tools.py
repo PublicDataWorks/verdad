@@ -221,7 +221,8 @@ async def _web_url_read(url: str, start_char: int, max_length: int | None) -> di
     try:
         markdown = await _fetch_markdown(url)
     except Exception as site_error:
-        if not jina_search_available():
+        # start_char is an offset into the direct reader's markdown; Jina's text is shorter.
+        if start_char > 0 or not jina_search_available():
             raise
         try:
             markdown = await _jina_read(url)

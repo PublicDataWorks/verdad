@@ -141,3 +141,13 @@ def test_url_read_keeps_an_explicit_max_length_above_the_default(monkeypatch):
 
     assert len(result["content"]) == web_tools.READ_MAX_CHARS + 100
     assert result["truncated"] is True
+
+
+def test_url_read_does_not_fall_back_to_jina_on_a_continuation(monkeypatch):
+    monkeypatch.setenv("JINA_API_KEY", "test-key")
+    calls = []
+    pages = {PAGE: PermissionError("403"), JINA_PAGE: {"data": {"httpStatus": 200, "text": "short text"}}}
+    result = read(pages, calls, start_char=100)
+
+    assert result == {"url": PAGE, "failed": True, "error": "PermissionError: 403", "content": ""}
+    assert [url for url, _ in calls] == [PAGE]
