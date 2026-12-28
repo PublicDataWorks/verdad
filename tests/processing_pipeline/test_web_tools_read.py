@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import patch
 
+import pytest
+
 from processing_pipeline.stage_3 import web_tools
 
 PAGE = "https://en.wikipedia.org/wiki/Reuters"
@@ -102,9 +104,10 @@ def test_url_read_fails_with_the_site_error_when_jina_is_refused_too(monkeypatch
     assert result == {"url": PAGE, "failed": True, "error": "PermissionError: 403", "content": ""}
 
 
-def test_url_read_fails_with_the_site_error_when_jina_returns_no_text(monkeypatch):
+@pytest.mark.parametrize("text", ["", "          "], ids=["empty", "blank, as for msn.com"])
+def test_url_read_fails_with_the_site_error_when_jina_returns_no_text(monkeypatch, text):
     monkeypatch.setenv("JINA_API_KEY", "test-key")
-    result = read({PAGE: PermissionError("403"), JINA_PAGE: {"data": {"httpStatus": 200, "text": ""}}}, [])
+    result = read({PAGE: PermissionError("403"), JINA_PAGE: {"data": {"httpStatus": 200, "text": text}}}, [])
     assert result["failed"] is True and result["error"] == "PermissionError: 403"
 
 

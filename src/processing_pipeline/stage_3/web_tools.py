@@ -267,8 +267,8 @@ async def _jina_read(url: str) -> str:
             response.raise_for_status()
             data = (await response.json()).get("data") or {}
 
-    # Jina answers HTTP 200 for a page the site refused; the site's status is in the body.
-    if (data.get("httpStatus") or 200) >= 400 or not data.get("text"):
+    # Jina answers HTTP 200 for a page the site refused (status in the body) and for a blank one (msn.com: ten spaces).
+    if (data.get("httpStatus") or 200) >= 400 or not (data.get("text") or "").strip():
         raise ValueError(data.get("warning") or "Jina reader returned no text")
     return data["text"]
 
