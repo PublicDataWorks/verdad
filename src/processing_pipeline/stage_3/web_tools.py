@@ -15,6 +15,7 @@ HTTP_TIMEOUT = aiohttp.ClientTimeout(total=10)
 READ_USER_AGENT = "factcheck-research-reader/1.0 (page reader for a news fact-checking pipeline)"
 
 JINA_SEARCH_URL = "https://s.jina.ai/"
+JINA_READER_URL = "https://r.jina.ai/"
 JINA_TIMEOUT = aiohttp.ClientTimeout(total=20)
 JINA_CONTENT_CHARS = 1500
 _RELATIVE_DATE = re.compile(r"^(\d+)\s+(minute|hour|day|week)s?\s+ago$", re.IGNORECASE)
@@ -213,18 +214,17 @@ async def web_url_read(
 
 
 async def _web_url_read(url: str, start_char: int, max_length: int | None) -> dict:
-    async with aiohttp.ClientSession(
-        timeout=HTTP_TIMEOUT, connector=aiohttp.TCPConnector(ssl=_ssl_context)
-    ) as session:
-        async with session.get(url, headers={"User-Agent": READ_USER_AGENT}) as response:
-            response.raise_for_status()
-            html_content = await response.text()
-
-    converter = html2text.HTML2Text()
-    converter.ignore_links = False
-    converter.ignore_images = True
-    converter.body_width = 0
-    markdown = converter.handle(html_content)
+    try:
+        markdown = await _fetch_markdown(url)
+    except Exception as site_error:
+        if not jina_search_available():
+            raise
+        try:
+            markdown = await _jina_read(url)
+        except Exception as e:
+            print(f"[web_tools] Jina reader failed for {url!r}: {type(e).__name__}: {e}")
+            raise site_error from None
+        print(f"[web_tools] web_url_read used the Jina reader for {url!r} after {type(site_error).__name__}")
 
     if start_char > 0:
         markdown = markdown[start_char:]
@@ -235,6 +235,37 @@ async def _web_url_read(url: str, start_char: int, max_length: int | None) -> di
         "url": url,
         "content": markdown,
     }
+
+
+async def _fetch_markdown(url: str) -> str:
+    async with aiohttp.ClientSession(timeout=HTTP_TIMEOUT, connector=aiohttp.TCPConnector(ssl=_ssl_context)) as session:
+        async with session.get(url, headers={"User-Agent": READ_USER_AGENT}) as response:
+            response.raise_for_status()
+            html_content = await response.text()
+
+    converter = html2text.HTML2Text()
+    converter.ignore_links = False
+    converter.ignore_images = True
+    converter.body_width = 0
+    return converter.handle(html_content)
+
+
+async def _jina_read(url: str) -> str:
+    """The page's text through Jina's reader, which fetches from its own servers; raises when it got no page."""
+    headers = {
+        "Authorization": f"Bearer {os.environ['JINA_API_KEY']}",
+        "Accept": "application/json",
+        "X-Return-Format": "text",  # markdown keeps every menu link: 44k tokens for one AP article against 2k
+    }
+    async with aiohttp.ClientSession(timeout=JINA_TIMEOUT, connector=aiohttp.TCPConnector(ssl=_ssl_context)) as session:
+        async with session.get(JINA_READER_URL + url, headers=headers) as response:
+            response.raise_for_status()
+            data = (await response.json()).get("data") or {}
+
+    # Jina answers HTTP 200 for a page the site refused; the site's status is in the body.
+    if (data.get("httpStatus") or 200) >= 400 or not data.get("text"):
+        raise ValueError(data.get("warning") or "Jina reader returned no text")
+    return data["text"]
 
 
 SEARCH_TOOLS = {searxng_web_search.__name__, jina_web_search.__name__}
@@ -272,4 +303,3 @@ def tool_result_dates(tool_name: str, result) -> dict[str, str]:
         if isinstance(published, str) and len(published) >= 10:
             dates[r["url"]] = published[:10]
     return dates
-
