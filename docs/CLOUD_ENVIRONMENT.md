@@ -114,6 +114,7 @@ sentry.io
 downloads.sentry-cdn.com
 api.openai.com
 s.jina.ai
+r.jina.ai
 api.parallel.ai
 ppa.launchpadcontent.net
 ```
@@ -129,6 +130,7 @@ ppa.launchpadcontent.net
 | `downloads.sentry-cdn.com` | sentry-cli's binary download when the npm optional dependency is not used |
 | `api.openai.com` | embeddings (stage 5, KB retrieval) in `run_stage.py` / `evaluate_prompt.py` runs |
 | `s.jina.ai` | stage 3 `jina_web_search` fallback (only when `JINA_API_KEY` is set) |
+| `r.jina.ai` | stage 3 `web_url_read` fallback when its own fetch fails (only when `JINA_API_KEY` is set, VER-497) |
 | `api.parallel.ai` | stage 3 source pre-fetch (only when `STAGE3_PREFETCH_SOURCES` is on, VER-481) |
 | `ppa.launchpadcontent.net` | deadsnakes PPA, only if the image lacks Python 3.11 and uv cannot download one |
 
