@@ -225,7 +225,7 @@ async def _web_url_read(url: str, start_char: int, max_length: int | None) -> di
         if start_char > 0 or not jina_search_available():
             raise
         try:
-            markdown = await _jina_read(url)
+            markdown = await jina_read(url)
         except Exception as e:
             print(f"[web_tools] Jina reader failed for {url!r}: {type(e).__name__}: {e}")
             raise site_error from None
@@ -255,7 +255,7 @@ async def _fetch_markdown(url: str) -> str:
     return converter.handle(html_content)
 
 
-async def _jina_read(url: str) -> str:
+async def jina_read(url: str) -> str:
     """The page's text through Jina's reader, which fetches from its own servers; raises when it got no page."""
     headers = {
         "Authorization": f"Bearer {os.environ['JINA_API_KEY']}",

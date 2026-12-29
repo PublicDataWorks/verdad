@@ -43,6 +43,10 @@ def _result_text(result) -> str:
     return "\n".join(p.get("text") or "" for p in result["content"] if isinstance(p, dict))
 
 
+def read_failed(result) -> bool:
+    return _mcp_failed(result) or bool(_EMPTY_PAGE_RE.match(_result_text(result)))
+
+
 class Stage4ToolRecord:
     """What the search, read and KB tools returned during one review (Stage 4's ``ObservedToolOutput``).
 
@@ -71,7 +75,7 @@ class Stage4ToolRecord:
             self.observed.update(filter(None, map(url_key, urls)))
         elif tool_name == READ_TOOL:
             url = tool_args.get("url")
-            failed = failed or bool(_EMPTY_PAGE_RE.match(_result_text(result)))
+            failed = failed or read_failed(result)
             self.fetches.append({"url": url, "status": "failed" if failed else "ok"})
             if not failed and url_key(url):
                 self.observed.add(url_key(url))
