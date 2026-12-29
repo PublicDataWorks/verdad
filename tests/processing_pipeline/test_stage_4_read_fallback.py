@@ -96,12 +96,19 @@ def test_a_filter_left_at_its_default_still_falls_back():
 
 
 @pytest.mark.parametrize("max_length, length", [(5, 5), (5.0, 5), (None, READ_MAX_CHARS), (-3, READ_MAX_CHARS)])
-def test_jina_text_is_cut_at_max_length_or_the_stage_3_default(max_length, length):
+def test_jina_text_is_cut_at_max_length_or_the_stage_3_default_with_a_notice(max_length, length):
     long_text = "a" * (READ_MAX_CHARS + 10)
 
     result, _ = call(REFUSED, args={"url": URL, "maxLength": max_length}, jina_answer=long_text)
 
-    assert len(result["content"][0]["text"]) == length
+    notice = f"\n\n[Cut: the first {length:,} of 100,010 characters of this page]"
+    assert result["content"][0]["text"] == "a" * length + notice
+
+
+def test_jina_text_at_the_cap_has_no_notice():
+    result, _ = call(REFUSED, args={"url": URL, "maxLength": len("AP text")})
+
+    assert result == _mcp("AP text")
 
 
 def test_failed_search_does_not_call_jina():

@@ -717,9 +717,10 @@ refuses the production project unless `--allow-production` is passed.
   page comes back with `truncated` and `total_chars`, and the model reads on with `start_char`.
 - **Stage 4 page reads fall back to Jina's reader** too (VER-556): when `web_url_read` of mcp-searxng fails (an error,
   a raised call, or its "Content Warning" for an empty page) and `JINA_API_KEY` is set, the tool answers with the
-  text from `r.jina.ai` (`stage_4/read_fallback.py`), cut at `maxLength` or 100,000 characters, and the read counts
-  as `ok` in `stage_4_tool_record.fetches`. Not for a call with `startChar`, `section`, `paragraphRange` or
-  `readHeadings`: those address mcp-searxng's own markdown. The flow log has one line per such read:
+  text from `r.jina.ai` (`stage_4/read_fallback.py`), cut at `maxLength` or 100,000 characters with a closing
+  `[Cut: ...]` line when text was removed, and the read counts as `ok` in `stage_4_tool_record.fetches`. Not for a
+  call that sets `startChar` above 0, `section`, `paragraphRange` or `readHeadings: true`: those address
+  mcp-searxng's own markdown. The flow log has one line per such read:
   `[read_fallback] web_url_read used the Jina reader for <url>`. Both failing = mcp-searxng's own failure.
 - **Stage 4 does not write to the knowledge base** since 2026-09-25 (VER-412): `KB_UPDATER_ENABLED`
   (`stage_4/constants.py`) is `False`, so the review pipeline runs without `kb_updater`. The KB is still read,

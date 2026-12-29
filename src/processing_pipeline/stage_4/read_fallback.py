@@ -17,4 +17,7 @@ async def jina_read_result(args: dict) -> dict | None:
     print(f"  [read_fallback] web_url_read used the Jina reader for {url!r}")
     max_length = args.get("maxLength")  # a JSON number: can arrive as a float
     limit = int(max_length) if isinstance(max_length, (int, float)) and max_length >= 1 else READ_MAX_CHARS
-    return {"content": [{"type": "text", "text": text[:limit]}], "isError": False}
+    shown = text[:limit]
+    if len(text) > limit:
+        shown += f"\n\n[Cut: the first {limit:,} of {len(text):,} characters of this page]"
+    return {"content": [{"type": "text", "text": shown}], "isError": False}
