@@ -1,4 +1,5 @@
 import os
+import signal
 import sys
 import pytest
 
@@ -54,3 +55,16 @@ def prefetch_switch_off(monkeypatch):
     from processing_pipeline import model_config
 
     monkeypatch.delenv(model_config.STAGE3_PREFETCH_SOURCES_ENV, raising=False)
+
+
+@pytest.fixture
+def sigterm_guard():
+    """The SIGTERMs no recorder handler took (they would end the test run); also resets ``utils.stop_requested``."""
+    from utils import stop_requested
+
+    untaken = []
+    previous = signal.signal(signal.SIGTERM, lambda signum, frame: untaken.append(signum))
+    stop_requested.clear()
+    yield untaken
+    stop_requested.clear()
+    signal.signal(signal.SIGTERM, previous)

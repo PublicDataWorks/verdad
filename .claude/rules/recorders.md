@@ -52,6 +52,10 @@ PulseAudio virtual sink plumbing (`setup_virtual_audio`, `ensure_pulseaudio_runn
 (url, sink/source, selectors) comes from the YAML `driver` block, so a new generic station needs no new
 Python. Put shared browser behavior in `base.py`.
 
+Both recorders wrap `ffmpeg.execute()` in `utils.stop_ffmpeg_on_sigterm`: a cancelled run (every `restart_all.sh`)
+gets SIGTERM, ffmpeg ends cleanly, and the loop uploads the partial file and stops on `utils.stop_requested`.
+Prefect sends SIGKILL 30 s later, so nothing slow may run between the capture and the upload.
+
 ## `FLY_PROCESS_GROUP` dispatch
 
 Both entrypoints read `FLY_PROCESS_GROUP` under `if __name__ == "__main__"`:

@@ -1,3 +1,4 @@
+import signal
 from unittest.mock import Mock, call, patch
 import pytest
 from generic_recording import (
@@ -11,6 +12,7 @@ from generic_recording import (
 )
 from radiostations.base import RadioStation
 from stations import station_by_code, station_by_process_group
+from utils import stop_requested
 
 class TestGenericRecording:
     @pytest.fixture
@@ -397,3 +399,44 @@ class TestGenericRecording:
                     audio_channels=1,
                     repeat=False
                 )
+
+    def test_capture_stopped_by_sigterm_returns_the_partial_file(self, mock_ffmpeg, mock_radio_station, sigterm_guard):
+        _, mock_ffmpeg_instance = mock_ffmpeg
+        mock_radio_station.is_audio_playing.return_value = True
+        mock_ffmpeg_instance.execute.side_effect = lambda: signal.raise_signal(signal.SIGTERM)
+
+        with patch('os.path.getsize', return_value=1000):
+            result = capture_audio_stream(mock_radio_station, 1800, 64000, 1)
+
+        mock_ffmpeg_instance.terminate.assert_called_once_with()
+        assert result["file_size"] == 1000
+        assert stop_requested.is_set()
+        assert sigterm_guard == []
+
+    def test_pipeline_saves_the_partial_file_and_ends_after_a_stop(self, mock_radio_station, sigterm_guard):
+        def stopped_capture(*args):
+            assert not stop_requested.is_set(), "captured again after the stop"
+            stop_requested.set()
+            return {"file_name": "partial.mp3"}
+
+        with patch('generic_recording.GenericStation', return_value=mock_radio_station), \
+            patch('generic_recording.capture_audio_stream', side_effect=stopped_capture) as mock_capture, \
+            patch('generic_recording.upload_to_r2_and_clean_up', return_value="path1") as mock_upload, \
+            patch('generic_recording.insert_recorded_audio_file_into_database') as mock_insert, \
+            patch('psutil.virtual_memory') as mock_memory:
+
+            mock_radio_station.is_audio_playing.return_value = True
+            mock_memory.return_value.percent = 50
+
+            generic_audio_processing_pipeline(
+                station_code="KHOT - 105.9 FM",
+                duration_seconds=1800,
+                audio_birate=64000,
+                audio_channels=1,
+                repeat=True
+            )
+
+        mock_capture.assert_called_once()
+        mock_upload.assert_called_once_with(mock_radio_station.url, "partial.mp3")
+        mock_insert.assert_called_once_with({"file_name": "partial.mp3"}, "path1")
+        mock_radio_station.stop.assert_called_once_with()

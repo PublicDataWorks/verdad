@@ -15,7 +15,7 @@ import sentry_sdk
 from processing_pipeline.supabase_utils import SupabaseClient
 from radiostations import GenericStation
 from stations import station_by_code, station_by_process_group
-from utils import optional_flow, optional_task
+from utils import optional_flow, optional_task, stop_ffmpeg_on_sigterm, stop_requested
 
 load_dotenv()
 
@@ -51,9 +51,11 @@ def capture_audio_stream(station, duration_seconds, audio_birate, audio_channels
         output_file = f"radio_{get_url_hash(station.url)}_{timestamp}.mp3"
 
         print(f"Start capturing audio from ${station.url} for {duration_seconds} seconds")
-        FFmpeg().option("y").input(station.source_name, f="pulse", t=duration_seconds).output(
+        ffmpeg = FFmpeg().option("y").input(station.source_name, f="pulse", t=duration_seconds).output(
             output_file, ab=audio_birate, ac=audio_channels, acodec="libmp3lame"
-        ).execute()
+        )
+        with stop_ffmpeg_on_sigterm(ffmpeg):
+            ffmpeg.execute()
 
         return get_metadata(output_file, station, start_time)
 
@@ -151,8 +153,7 @@ def generic_audio_processing_pipeline(station_code, duration_seconds, audio_bira
                 if uploaded_path:
                     insert_recorded_audio_file_into_database(output, uploaded_path)
 
-            # Stop the flow if it should not be repeated
-            if not repeat:
+            if not repeat or stop_requested.is_set():
                 break
     finally:
         print("Stopping the radio station and cleaning up...")

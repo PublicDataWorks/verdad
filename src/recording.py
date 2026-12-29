@@ -12,7 +12,7 @@ import sentry_sdk
 
 from processing_pipeline.supabase_utils import SupabaseClient
 from stations import station_dicts
-from utils import fetch_radio_stations, optional_flow, optional_task
+from utils import fetch_radio_stations, optional_flow, optional_task, stop_ffmpeg_on_sigterm, stop_requested
 
 load_dotenv()
 
@@ -46,14 +46,18 @@ def capture_audio_stream(station, duration_seconds, audio_birate, audio_channels
 
         # Use ffmpeg to capture audio
         print(f"Start capturing audio from ${url} for {duration_seconds} seconds")
-        FFmpeg().option("y").input(url, t=duration_seconds).output(
+        ffmpeg = FFmpeg().option("y").input(url, t=duration_seconds).output(
             output_file, ab=audio_birate, ac=audio_channels, acodec="libmp3lame"
-        ).execute()
+        )
+        with stop_ffmpeg_on_sigterm(ffmpeg):
+            ffmpeg.execute()
 
         return get_metadata(output_file, station, start_time)
 
     except Exception as e:
         print(f"Failed to capture audio stream ${url}: {e}")
+        if stop_requested.is_set():
+            return None
         print("Sleep for 300 seconds before returning")
         time.sleep(300)
         return None
@@ -120,8 +124,7 @@ def __start_recording_flow(url, duration_seconds, audio_birate, audio_channels, 
             uploaded_path = upload_to_r2_and_clean_up(station["url"], output["file_name"])
             insert_recorded_audio_file_into_database(output, uploaded_path)
 
-        # Stop the flow if it should not be repeated
-        if not repeat:
+        if not repeat or stop_requested.is_set():
             break
 
 def reconstruct_radio_station(url):
