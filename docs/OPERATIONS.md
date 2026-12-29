@@ -94,6 +94,10 @@ the lock forever):
    reported, not counted as done. Before VER-424 the machines were restarted 2 s after the Cancelling write, so
    live runs got SIGTERM mid-cancellation, Prefect marked them Crashed ("Crash detected! Execution was
    aborted...") and Sentry reported each one every 6 hours.
+   A recording in progress is kept (VER-542): the runner sends the recorder's flow run SIGTERM,
+   `stop_ffmpeg_on_sigterm` (`src/utils.py`) ends ffmpeg cleanly, and the recorder uploads the partial file (an
+   mp3 with its real length), inserts its `audio_files` row and ends the run. Prefect sends SIGKILL 30 s after
+   the SIGTERM; a file that is not uploaded by then is lost, as every such file was before.
 2. `fly machine restart <id>` (timeout 120 s each) for each id in `$FLY_MACHINE_IDS` (comma-separated Fly secret
    on the `prefect` app; values **unknown**). Needs flyctl auth on that machine (`FLY_API_TOKEN`, **unknown** how it
    is provided).
@@ -232,11 +236,12 @@ from the same crontab (`15 * * * * python3 /app/check_recording_coverage.py`) an
 - **Per station**: for every `enabled` station in `config/stations.yaml` (all recorders; `enabled: false` is
   ignored), the newest `recorded_at` is older than `STATION_STALE_MIN` minutes (default 90) or there is no row in
   the lookback (`COVERAGE_LOOKBACK_HOURS`, default 24). `recorded_at` is the chunk *start*, chunks are 30 minutes,
-  and the 6-hourly restart drops the partial chunk, so a healthy station can be up to ~75 minutes stale at the :15
-  check right after a restart, plus the couple of minutes the restart itself takes: the 90-minute threshold has
-  only about 13 minutes of margin there. A station the watchdog recovers mid-cycle (a zombie can take up to ~70
-  min) has a real gap, so it can raise a short per-station alert that clears on its own: the next hourly run
-  finds fresh chunks and sends nothing more for it (the Sentry issue itself stays open until resolved).
+  and when the 6-hourly restart loses the partial chunk (it is kept since VER-542 unless its upload takes over
+  30 s), a healthy station can be up to ~75 minutes stale at the :15 check right after a restart, plus the couple
+  of minutes the restart itself takes: the 90-minute threshold has only about 13 minutes of margin there. A
+  station the watchdog recovers mid-cycle (a zombie can take up to ~70 min) has a real gap, so it can raise a
+  short per-station alert that clears on its own: the next hourly run finds fresh chunks and sends nothing more
+  for it (the Sentry issue itself stays open until resolved).
 
 Events carry tags `check=recording_coverage`, `station`, `recorder` and extras `last_recorded_at`, `gap_began`
 (last chunk start + 30 min), `minutes_stale`. The fingerprint is `["recording-coverage", <station code or

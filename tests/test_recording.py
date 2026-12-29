@@ -1,4 +1,5 @@
 import os
+import signal
 import time
 from unittest.mock import Mock, patch
 import pytest
@@ -13,6 +14,7 @@ from recording import (
     get_url_hash,
     reconstruct_radio_station
 )
+from utils import stop_requested
 
 class TestRecording:
     @pytest.fixture
@@ -372,3 +374,53 @@ class TestRecording:
 
             assert result is None
             mock_sleep.assert_called_once_with(300)  # Verify sleep duration
+
+    def test_capture_stopped_by_sigterm_returns_the_partial_file(self, mock_ffmpeg, sample_station, sigterm_guard):
+        _, mock_ffmpeg_instance = mock_ffmpeg
+        mock_ffmpeg_instance.execute.side_effect = lambda: signal.raise_signal(signal.SIGTERM)
+
+        with patch('os.path.getsize', return_value=1000):
+            result = capture_audio_stream(sample_station, 1800, 64000, 1)
+
+        mock_ffmpeg_instance.terminate.assert_called_once_with()
+        assert result["file_size"] == 1000
+        assert stop_requested.is_set()
+        assert sigterm_guard == []
+
+    def test_capture_that_fails_after_a_stop_does_not_sleep(self, mock_ffmpeg, sample_station, sigterm_guard):
+        _, mock_ffmpeg_instance = mock_ffmpeg
+
+        def stopped_then_failed():
+            signal.raise_signal(signal.SIGTERM)
+            raise Exception("no output file")
+
+        mock_ffmpeg_instance.execute.side_effect = stopped_then_failed
+
+        with patch('time.sleep') as mock_sleep:
+            result = capture_audio_stream(sample_station, 1800, 64000, 1)
+
+        assert result is None
+        mock_sleep.assert_not_called()
+
+    def test_pipeline_saves_the_partial_file_and_ends_after_a_stop(self, sample_station, sigterm_guard):
+        def stopped_capture(*args):
+            assert not stop_requested.is_set(), "captured again after the stop"
+            stop_requested.set()
+            return {"file_name": "partial.mp3"}
+
+        with patch('recording.capture_audio_stream', side_effect=stopped_capture) as mock_capture, \
+            patch('recording.upload_to_r2_and_clean_up', return_value="path1") as mock_upload, \
+            patch('recording.insert_recorded_audio_file_into_database') as mock_insert, \
+            patch('recording.reconstruct_radio_station', return_value=sample_station):
+
+            audio_processing_pipeline_max_recorder(
+                url=sample_station["url"],
+                duration_seconds=1800,
+                audio_birate=64000,
+                audio_channels=1,
+                repeat=True
+            )
+
+        mock_capture.assert_called_once()
+        mock_upload.assert_called_once_with(sample_station["url"], "partial.mp3")
+        mock_insert.assert_called_once_with({"file_name": "partial.mp3"}, "path1")

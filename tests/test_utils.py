@@ -1,9 +1,13 @@
 import os
+import signal
+import threading
+from unittest.mock import Mock
+from ffmpeg import FFmpegError
 from prefect import Flow
 from prefect.tasks import Task
 import pytest
 from stations import stations_for
-from utils import fetch_radio_stations, optional_flow, optional_task
+from utils import fetch_radio_stations, optional_flow, optional_task, stop_ffmpeg_on_sigterm, stop_requested
 
 
 class TestFetchRadioStations:
@@ -286,3 +290,49 @@ class TestOptionalDecorators:
         assert result["dict"] == {"a": 1}
         assert result["tuple"] == (1, 2)
         assert result["set"] == {1, 2, 3}
+
+
+class TestStopFfmpegOnSigterm:
+    def test_sigterm_during_the_capture_stops_ffmpeg_and_records_the_stop(self, sigterm_guard):
+        ffmpeg = Mock()
+        before = signal.getsignal(signal.SIGTERM)
+
+        with stop_ffmpeg_on_sigterm(ffmpeg):
+            signal.raise_signal(signal.SIGTERM)
+
+        ffmpeg.terminate.assert_called_once_with()
+        assert stop_requested.is_set()
+        assert sigterm_guard == []
+        assert signal.getsignal(signal.SIGTERM) is before
+
+    def test_sigterm_while_ffmpeg_is_not_running_only_records_the_stop(self, sigterm_guard):
+        ffmpeg = Mock()
+        ffmpeg.terminate.side_effect = FFmpegError("FFmpeg is not executed", arguments=[])
+
+        with stop_ffmpeg_on_sigterm(ffmpeg):
+            signal.raise_signal(signal.SIGTERM)
+
+        assert stop_requested.is_set()
+        assert sigterm_guard == []
+
+    def test_without_a_signal_nothing_is_stopped(self, sigterm_guard):
+        ffmpeg = Mock()
+
+        with stop_ffmpeg_on_sigterm(ffmpeg):
+            pass
+
+        ffmpeg.terminate.assert_not_called()
+        assert not stop_requested.is_set()
+
+    def test_off_the_main_thread_the_capture_runs_without_the_handler(self):
+        ran = []
+
+        def capture():
+            with stop_ffmpeg_on_sigterm(Mock()):
+                ran.append(True)
+
+        thread = threading.Thread(target=capture)
+        thread.start()
+        thread.join()
+
+        assert ran == [True]

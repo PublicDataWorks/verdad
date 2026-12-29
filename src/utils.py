@@ -1,4 +1,8 @@
 import os
+import signal
+import threading
+from contextlib import contextmanager, suppress
+from ffmpeg import FFmpegError
 from prefect import flow, task
 from prefect.cache_policies import NO_CACHE
 
@@ -89,3 +93,27 @@ def fetch_radio_stations():
     Station data lives in config/stations.yaml; see src/stations.py.
     """
     return station_dicts()
+
+
+# Set by a SIGTERM during a capture: the recorder saves the file, then ends its loop
+stop_requested = threading.Event()
+
+
+@contextmanager
+def stop_ffmpeg_on_sigterm(ffmpeg):
+    """While the capture runs, a SIGTERM ends ffmpeg cleanly, so the partial file is valid and can be uploaded."""
+
+    def stop(signum, frame):
+        stop_requested.set()
+        with suppress(FFmpegError):  # ffmpeg is not running at this instant
+            ffmpeg.terminate()
+
+    try:
+        previous = signal.signal(signal.SIGTERM, stop)
+    except ValueError:  # signal handlers can only be set on the main thread
+        yield
+        return
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
