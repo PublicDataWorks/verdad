@@ -46,6 +46,17 @@ def is_transient_db_error(e: Exception) -> bool:
     return isinstance(e, TRANSIENT_HTTP_ERRORS)
 
 
+def strip_nul(value):
+    """Postgres text and jsonb cannot hold NUL: one in any field fails the whole write with 22P05."""
+    if isinstance(value, str):
+        return value.replace("\x00", "")
+    if isinstance(value, dict):
+        return {strip_nul(key): strip_nul(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [strip_nul(item) for item in value]
+    return value
+
+
 class SupabaseClient:
     def __init__(self, supabase_url, supabase_key):
         self.client = create_client(
@@ -317,7 +328,7 @@ class SupabaseClient:
     ):
         response = (
             self.client.table("snippets")
-            .update(
+            .update(strip_nul(
                 {
                     "transcription": transcription,
                     "translation": translation,
@@ -342,7 +353,7 @@ class SupabaseClient:
                     "stage_3_prompt_version_id": stage_3_prompt_version_id,
                     "repeat_of": repeat_of,
                 }
-            )
+            ))
             .eq("id", id)
             .execute()
         )
@@ -384,7 +395,7 @@ class SupabaseClient:
     ):
         response = (
             self.client.table("snippets")
-            .update({
+            .update(strip_nul({
                 "translation": translation,
                 "title": title,
                 "summary": summary,
@@ -401,7 +412,7 @@ class SupabaseClient:
                 "reviewed_at": datetime.now(timezone.utc).isoformat(),
                 "reviewed_by": reviewed_by,
                 "repeat_of": None,
-            })
+            }))
             .eq("id", id)
             .execute()
         )

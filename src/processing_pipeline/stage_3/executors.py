@@ -56,6 +56,7 @@ from processing_pipeline.stage_3.web_tools import (
     tool_result_urls,
     web_url_read,
 )
+from processing_pipeline.supabase_utils import strip_nul
 from processing_pipeline.temporal_context import build_temporal_context
 
 
@@ -279,7 +280,7 @@ class Stage3Executor:
                 output = await cls.__structure_with_schema(
                     gemini_client, analysis_text, prompt_version["output_schema"], usage
                 )
-            output = fill_text_from_context(output)
+            output = strip_nul(fill_text_from_context(output))
 
             # Deterministic evidence gate: never let an unevidenced analysis reach the analyst feed. A
             # contradicting source only counts if a tool actually returned its URL in this session, and a result

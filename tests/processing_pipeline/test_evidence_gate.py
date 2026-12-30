@@ -463,6 +463,20 @@ class TestGroundingMetadataHelpers:
         merged = json.loads(merge_grounding_metadata(None, None, {"applied": False}))
         assert merged == {}
 
+    def test_merge_removes_nul_characters(self):
+        stored = merge_grounding_metadata(
+            json.dumps({"web_research": "fo\x00und"}),
+            {"searches_performed": [{"query": "que\x00ry"}]},
+            {"applied": False},
+            stage_4_verification_evidence={"results": [{"title": "ti\x00tle"}]},
+        )
+        assert "\\u0000" not in stored
+        assert json.loads(stored) == {
+            "web_research": "found",
+            "stage_3_verification_evidence": {"searches_performed": [{"query": "query"}]},
+            "stage_4_verification_evidence": {"results": [{"title": "title"}]},
+        }
+
 
 def _with_claims(analysis, *event_dates):
     analysis["confidence_scores"]["analysis"] = {

@@ -396,6 +396,29 @@ class TestSupabaseClient:
         assert payload["reviewed_by"] == "gemini-3.8-flash"
         assert payload["repeat_of"] == "source-id"
 
+    def test_update_snippet_removes_nul_characters(self, supabase_client, mock_supabase):
+        fields = dict.fromkeys(
+            ["title", "summary", "explanation", "language", "emotional_tone", "context", "political_leaning",
+             "grounding_metadata", "analyzed_by", "status", "error_message"]
+        )
+
+        supabase_client.update_snippet(
+            id="test-id",
+            **fields,
+            transcription="Trans\x00cription",
+            translation="Translation",
+            disinformation_categories=["cate\x00gory"],
+            keywords_detected=["keyword"],
+            confidence_scores={"overall": 92, "categories": [{"category": "a\x00b", "score": 90}]},
+            thought_summaries="thought\x00s",
+        )
+
+        payload = mock_supabase.table.return_value.update.call_args.args[0]
+        assert payload["transcription"] == "Transcription"
+        assert payload["disinformation_categories"] == ["category"]
+        assert payload["confidence_scores"] == {"overall": 92, "categories": [{"category": "ab", "score": 90}]}
+        assert payload["thought_summaries"] == "thoughts"
+
     def test_find_stage3_repeat_source(self, supabase_client, mock_supabase):
         mock_supabase.rpc.return_value.execute.return_value.data = "source-id"
 
@@ -847,6 +870,33 @@ class TestSupabaseClient:
             }
         )
         assert response == expected_response
+
+    def test_submit_snippet_review_removes_nul_characters(self, supabase_client, mock_supabase):
+        supabase_client.submit_snippet_review(
+            id="test-id",
+            translation="Trans\x00lation",
+            title="Title",
+            summary="Summary",
+            explanation="Explanation",
+            disinformation_categories=["cate\x00gory"],
+            keywords_detected=["keyword"],
+            language={"primary_language": "es"},
+            confidence_scores={"overall": 92, "categories": [{"category": "a\x00b", "score": 90}], "k\x00ey": "v"},
+            political_leaning={"score": 0.5},
+            grounding_metadata="{}",
+            reviewed_by="gemini-3.8-flash",
+            thought_summaries="thought\x00s",
+        )
+
+        payload = mock_supabase.table.return_value.update.call_args.args[0]
+        assert payload["translation"] == "Translation"
+        assert payload["disinformation_categories"] == ["category"]
+        assert payload["confidence_scores"] == {
+            "overall": 92,
+            "categories": [{"category": "ab", "score": 90}],
+            "key": "v",
+        }
+        assert payload["thought_summaries"] == "thoughts"
 
     def test_delete_stage_1_llm_responses(self, supabase_client, mock_supabase):
         """Test deleting stage 1 LLM responses"""

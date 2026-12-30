@@ -9,7 +9,7 @@ from processing_pipeline.stage_3.models import apply_evidence_caps, latest_claim
 from processing_pipeline.stage_4.citation_check import check_stage_4_citations
 from processing_pipeline.stage_4.evidence import combine_evidence, stage_4_evidence
 from processing_pipeline.stage_4.executor import Stage4Executor
-from processing_pipeline.supabase_utils import SupabaseClient
+from processing_pipeline.supabase_utils import SupabaseClient, strip_nul
 from processing_pipeline.temporal_context import build_temporal_context
 from utils import optional_task
 
@@ -148,7 +148,7 @@ def merge_grounding_metadata(
         merged["evidence_gate"] = evidence_gate
     if citation_check is not None:
         merged["stage_4_citation_check"] = citation_check
-    return json.dumps(merged)
+    return json.dumps(strip_nul(merged))
 
 
 @optional_task(log_prints=True)
@@ -188,6 +188,7 @@ async def process_snippet(supabase_client, snippet, prompt_versions):
                 reviewer_flex_retries=reviewer_flex_retries,
             )
         )
+        response = strip_nul(response)
 
         # Deterministic evidence gate. The reviewer output has no structured evidence or claim dates of its own:
         # the dates come from the Stage 3 record, the evidence from that record plus what the Stage 4 researcher

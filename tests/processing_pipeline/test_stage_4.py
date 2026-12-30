@@ -342,6 +342,25 @@ class TestStage4:
         assert len(grounding_metadata["stage_3_verification_evidence"]["searches_performed"]) == 5
         assert "Evidence gate" in kwargs["explanation"]["english"]
 
+    def test_nul_characters_are_removed_before_the_gate_and_the_label_step(
+        self, mock_supabase_client, sample_snippet, review_result
+    ):
+        review_result["confidence_scores"] = {"overall": 98, "verification_status": "verified_true", "categories": []}
+        review_result["explanation"] = {"english": "This claim is fa\x00lse.", "spanish": "Es fa\x00lso."}
+        review_result["disinformation_categories"] = [{"english": "He\x00alth", "spanish": "Sa\x00lud"}]
+
+        with patch(
+            "processing_pipeline.stage_4.tasks.Stage4Executor.run_async",
+            new=AsyncMock(return_value=(review_result, json.dumps({"kb_research": "kb findings"}))),
+        ), patch("processing_pipeline.stage_4.tasks.postprocess_snippet") as mock_postprocess:
+            self._process(mock_supabase_client, self._downvoted_snippet(sample_snippet))
+
+        kwargs = mock_supabase_client.submit_snippet_review.call_args.kwargs
+        assert kwargs["confidence_scores"]["overall"] == 40
+        mock_postprocess.assert_called_once_with(
+            mock_supabase_client, "test-id", [{"english": "Health", "spanish": "Salud"}]
+        )
+
     def test_pipeline_written_kb_entry_is_not_a_contradicting_source(
         self, mock_supabase_client, sample_snippet, review_result
     ):
