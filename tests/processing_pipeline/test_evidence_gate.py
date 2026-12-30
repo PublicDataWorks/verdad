@@ -33,16 +33,13 @@ def _analysis(status="verified_false", overall=98, explanation_en="The claim is 
     }
 
 
-def _evidence(relevance="contradicts_claim", url="https://apnews.com/article/x", publication_date="2026-03-01"):
-    return {
-        "searches_performed": [
-            {
-                "query": "q",
-                "results": [{"url": url, "relevance_to_claim": relevance, "publication_date": publication_date}],
-            }
-        ],
-        "verification_summary": {},
-    }
+def _evidence(
+    relevance="contradicts_claim", url="https://apnews.com/article/x", publication_date="2026-03-01", source_type=None
+):
+    result = {"url": url, "relevance_to_claim": relevance, "publication_date": publication_date}
+    if source_type:
+        result["source_type"] = source_type
+    return {"searches_performed": [{"query": "q", "results": [result]}], "verification_summary": {}}
 
 
 class TestFalsityDetection:
@@ -586,6 +583,35 @@ class TestDatePrecedence:
         assert result["evidence_gate"]["reasons"][-1] == (
             "every contradicting source is dated before the latest claimed event (2026-09-14)"
         )
+
+    @pytest.mark.parametrize("hours", [5, 100])
+    def test_old_fact_check_counts_against_a_later_claim_date(self, hours):
+        # VER-552; accepted side effect: the VER-369 PolitiFact case is freed when labelled a fact-check
+        analysis = _with_claims(_analysis(explanation_en="The ruling never happened.", overall=95), "2026-09-14")
+        analysis["verification_evidence"] = _evidence(
+            url="https://www.politifact.com/factchecks/2024/mar/01/x/",
+            publication_date="2024-03-01",
+            source_type="tier1_factchecker",
+        )
+        assert apply_evidence_caps(analysis, hours_since_recording=hours)["evidence_gate"] == {"applied": False}
+
+    @pytest.mark.parametrize(
+        "source_type", ["tier1_wire_service", "tier2_major_news", "tier3_regional_news", "official_source", "other"]
+    )
+    def test_old_source_that_is_not_a_fact_check_is_still_capped(self, source_type):
+        analysis = _with_claims(_analysis(explanation_en="The ruling never happened.", overall=95), "2026-09-14")
+        analysis["verification_evidence"] = _evidence(publication_date="2024-03-01", source_type=source_type)
+        result = apply_evidence_caps(analysis, hours_since_recording=100)
+        assert result["confidence_scores"]["overall"] == EVIDENCE_CAP_MAX_SCORE
+        assert "latest claimed event (2026-09-14)" in result["evidence_gate"]["reasons"][-1]
+
+    def test_old_fact_check_ruled_out_by_its_url_is_not_reported_as_too_old(self):
+        reviewer_output = _analysis(explanation_en="The ruling never happened.")
+        evidence = _evidence(publication_date="2024-03-01", source_type="tier1_factchecker")
+        evidence["searches_performed"][0]["results"][0]["url_observed_in_tools"] = False
+        result = apply_evidence_caps(reviewer_output, verification_evidence=evidence, event_date=date(2026, 9, 14))
+        reasons = result["evidence_gate"]["reasons"]
+        assert reasons[-1] == "contradicting URL was not returned by any search or fetch tool when the analysis ran"
 
     def test_source_dated_after_the_event_keeps_the_score(self):
         analysis = _with_claims(_analysis(explanation_en="The ruling never happened."), "2026-09-14")

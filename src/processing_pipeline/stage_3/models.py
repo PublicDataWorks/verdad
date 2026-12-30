@@ -268,6 +268,9 @@ def fill_text_from_context(output: dict) -> dict:
 EVIDENCE_CAP_MAX_SCORE = 40
 # Model-labelled tiers that lift the breaking-news cap (prompt rule H.1); not host-validated until VER-360
 BREAKING_NEWS_LIFT_TIERS = frozenset({"tier1_wire_service", "tier1_factchecker", "tier2_major_news"})
+# Model-labelled tier the date rule skips (VER-552): a fact-check of a standing claim is older than the day the
+# claim is repeated; not host-validated until VER-360
+DATE_RULE_EXEMPT_TIERS = frozenset({"tier1_factchecker"})
 UNVERIFIED_STATUSES = frozenset({"insufficient_evidence", "uncertain"})
 FALSITY_TERMS = (
     "fabricat",
@@ -506,7 +509,9 @@ def url_was_observed(url, observed_urls: set[str]) -> bool:
     return key in observed_urls or any(seen.startswith(f"{key}'") for seen in observed_urls)
 
 
-def _model_dated_before(result: dict, boundary: date) -> bool:
+def _too_old_to_refute(result: dict, boundary: date) -> bool:
+    if result.get("source_type") in DATE_RULE_EXEMPT_TIERS:
+        return False
     published = parse_iso_date(result.get("publication_date"))
     return published is not None and published < boundary and result.get("publication_date_source") != "tool"
 
@@ -530,7 +535,7 @@ def _result_counts(
     # it never lifts anything either; only a date the model read off the page counts as a publication date.
     # Before, a crawl date of "today" satisfied the breaking-news rule and released the cap on its own.
     published = None if result.get("publication_date_source") == "tool" else parse_iso_date(result.get("publication_date"))
-    if not_published_before is not None and published is not None and published < not_published_before:
+    if not_published_before is not None and _too_old_to_refute(result, not_published_before):
         return False
     if require_date_or_tier and published is None and result.get("source_type") not in BREAKING_NEWS_LIFT_TIERS:
         return False
@@ -557,8 +562,9 @@ def has_contradicting_evidence(
 
     ``not_published_before`` is the boundary date (callers pass ``latest_claim_event_date``: results are not
     linked to claims, so the most recent claimed event is the conservative choice). A source the model dated
-    before it cannot refute it (a 2024 fact-check cannot contradict a 2026 ruling); a tool-supplied date before
-    it is treated as no date. Undated sources still count, so the URL-only decision stands, unless
+    before it cannot refute it (a 2024 article cannot contradict a 2026 ruling), except a source whose
+    ``source_type`` is in ``DATE_RULE_EXEMPT_TIERS``, which counts at any date; a tool-supplied date before it
+    is treated as no date. Undated sources still count, so the URL-only decision stands, unless
     ``require_date_or_tier`` (the breaking-news rule): then a result needs a model-read date or a
     ``source_type`` in ``BREAKING_NEWS_LIFT_TIERS``.
 
@@ -606,6 +612,7 @@ def apply_evidence_caps(
     hours_since_recording: float | str | None = None,
     recorded_on: date | None = None,
     event_date: date | None = None,
+    use_own_claim_dates: bool = True,
 ) -> dict:
     """Clamp confidence scores that are not backed by evidence.
 
@@ -634,8 +641,8 @@ def apply_evidence_caps(
     ``url_observed_in_tools`` so the outcome is auditable in the stored record.
 
     ``event_date`` is the date-precedence boundary; it defaults to ``latest_claim_event_date`` of ``analysis``
-    itself, bounded by ``recorded_on``. Stage 4 passes the Stage 3 record's date because the reviewer output
-    carries no ``claims[].event_date``.
+    itself, bounded by ``recorded_on``, unless ``use_own_claim_dates`` is False. Stage 4 passes the Stage 3
+    record's date and turns the default off: a date the reviewer wrote on a claim is not a boundary (VER-552).
     """
     result = copy.deepcopy(analysis)
     confidence_scores = result.get("confidence_scores")
@@ -655,7 +662,7 @@ def apply_evidence_caps(
             if language in explanation:
                 explanation[language] = _without_gate_note(explanation[language])
 
-    if event_date is None:
+    if event_date is None and use_own_claim_dates:
         event_date = latest_claim_event_date(result, not_after=recorded_on)
     status = confidence_scores.get("verification_status")
     falsity_verdict = status == "verified_false" or asserts_falsity(result)
@@ -683,7 +690,7 @@ def apply_evidence_caps(
             reasons.append("contradicting URL not returned by any search or fetch tool in this session")
         if observed_urls is None and all(r.get("url_observed_in_tools") is False for r in recorded):
             reasons.append("contradicting URL was not returned by any search or fetch tool when the analysis ran")
-        if event_date is not None and all(_model_dated_before(r, event_date) for r in recorded):
+        if event_date is not None and all(_too_old_to_refute(r, event_date) for r in recorded):
             reasons.append(
                 f"every contradicting source is dated before the latest claimed event ({event_date.isoformat()})"
             )

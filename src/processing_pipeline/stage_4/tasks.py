@@ -190,9 +190,9 @@ async def process_snippet(supabase_client, snippet, prompt_versions):
         )
         response = strip_nul(response)
 
-        # Deterministic evidence gate. The reviewer output has no structured evidence or claim dates of its own:
-        # the dates come from the Stage 3 record, the evidence from that record plus what the Stage 4 researcher
-        # reported in its evidence block (VER-396), a result counting only when a tool returned its URL.
+        # Deterministic evidence gate. The reviewer output has no structured evidence and its claim dates are not
+        # used (VER-552): dates come from the Stage 3 record, evidence from that record plus the Stage 4
+        # researcher's evidence block (VER-396), a result counting only when a tool returned its URL.
         stage_3_evidence = extract_stage_3_verification_evidence(previous_analysis.get("grounding_metadata"))
         hours_since_recording = build_temporal_context(prepared["recorded_at"])["hours_since_recording"]
         recorded_on = parse_iso_date(prepared["recorded_at"])
@@ -204,6 +204,7 @@ async def process_snippet(supabase_client, snippet, prompt_versions):
             hours_since_recording=hours_since_recording,
             recorded_on=recorded_on,
             event_date=event_date,
+            use_own_claim_dates=False,
         )
         evidence_gate = response.pop("evidence_gate")
         if evidence_gate.get("applied"):
