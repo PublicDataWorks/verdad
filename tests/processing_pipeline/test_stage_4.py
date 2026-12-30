@@ -342,6 +342,43 @@ class TestStage4:
         assert len(grounding_metadata["stage_3_verification_evidence"]["searches_performed"]) == 5
         assert "Evidence gate" in kwargs["explanation"]["english"]
 
+    def test_reviewer_claim_date_is_not_a_date_boundary(self, mock_supabase_client, sample_snippet, review_result):
+        """VER-552: Stage 3 dated no claim, the reviewer dated one on the airing day; an older source still counts."""
+        snippet = self._downvoted_snippet(sample_snippet)
+        snippet["previous_analysis"]["grounding_metadata"] = json.dumps(
+            {
+                "searches_performed": [
+                    {
+                        "query": "q",
+                        "results": [
+                            {
+                                "url": "https://apnews.com/article/x",
+                                "relevance_to_claim": "contradicts_claim",
+                                "publication_date": "2026-09-10",
+                            }
+                        ],
+                    }
+                ]
+            }
+        )
+        review_result["confidence_scores"] = {
+            "overall": 95,
+            "verification_status": "verified_false",
+            "categories": [],
+            "analysis": {"claims": [{"quote": "q", "evidence": "e", "score": 95, "event_date": "2026-09-15"}]},
+        }
+        # one search with results keeps the citation check out of the way
+        stage_4_metadata = json.dumps({"stage_4_tool_record": {"searches": [{"status": "results_found"}]}})
+
+        with patch(
+            "processing_pipeline.stage_4.tasks.Stage4Executor.run_async",
+            new=AsyncMock(return_value=(review_result, stage_4_metadata)),
+        ), patch("processing_pipeline.stage_4.tasks.postprocess_snippet"):
+            self._process(mock_supabase_client, snippet)
+
+        kwargs = mock_supabase_client.submit_snippet_review.call_args.kwargs
+        assert kwargs["confidence_scores"]["overall"] == 95
+
     def test_nul_characters_are_removed_before_the_gate_and_the_label_step(
         self, mock_supabase_client, sample_snippet, review_result
     ):

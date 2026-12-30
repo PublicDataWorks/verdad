@@ -77,6 +77,11 @@ class TestStage4Evidence:
         _, stored = stage_4_evidence(_metadata(_report(_result()), [ARTICLE]), date(2026, 1, 1))
         assert stored["admissible_contradicting"] is False
 
+    def test_fact_check_dated_before_the_claimed_event_counts(self):
+        fact_check = {**_result(), "source_type": "tier1_factchecker"}
+        _, stored = stage_4_evidence(_metadata(_report(fact_check), [ARTICLE]), date(2026, 1, 1))
+        assert stored["admissible_contradicting"] is True
+
     def test_empty_results_and_missing_block(self):
         assert stage_4_evidence(_metadata(_report()), None) == (
             None,
