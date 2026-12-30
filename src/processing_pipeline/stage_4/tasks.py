@@ -188,6 +188,7 @@ async def process_snippet(supabase_client, snippet, prompt_versions):
                 reviewer_flex_retries=reviewer_flex_retries,
             )
         )
+        response = strip_nul(response)
 
         # Deterministic evidence gate. The reviewer output has no structured evidence or claim dates of its own:
         # the dates come from the Stage 3 record, the evidence from that record plus what the Stage 4 researcher

@@ -280,7 +280,7 @@ class Stage3Executor:
                 output = await cls.__structure_with_schema(
                     gemini_client, analysis_text, prompt_version["output_schema"], usage
                 )
-            output = fill_text_from_context(output)
+            output = strip_nul(fill_text_from_context(output))
 
             # Deterministic evidence gate: never let an unevidenced analysis reach the analyst feed. A
             # contradicting source only counts if a tool actually returned its URL in this session, and a result
@@ -307,7 +307,7 @@ class Stage3Executor:
 
             return {
                 "response": output,
-                "grounding_metadata": json.dumps(strip_nul(grounding_metadata), indent=2),
+                "grounding_metadata": json.dumps(grounding_metadata, indent=2),
                 "thought_summaries": thought_summaries or output.get("thought_summaries"),
                 # Counters only: evaluate_prompt.py sums every value.
                 "usage": {field: count for field, count in usage.items() if isinstance(count, int)},

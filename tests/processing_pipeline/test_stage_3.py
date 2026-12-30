@@ -1039,20 +1039,26 @@ class TestStage3:
         assert cached.contents[0].parts[0].text == PROMPT_VERSION["user_prompt"]
         assert cached.system_instruction == PROMPT_VERSION["system_instruction"]
 
-    def test_stage_3_executor_removes_nul_from_grounding_metadata(self, mock_gemini_client):
-        evidence = {"searches_performed": [{"query": "que\x00ry"}]}
-        restructure_response = Mock(
-            usage_metadata=None, parsed={"test": "response", "is_convertible": True, "verification_evidence": evidence}
-        )
+    def test_stage_3_executor_removes_nul_before_the_evidence_gate(self, mock_gemini_client):
+        verdict = {
+            "explanation": {"english": "The claim is fa\x00lse.", "spanish": "La afirmación es fa\x00lsa."},
+            "confidence_scores": {"overall": 95, "verification_status": "verified_true", "categories": []},
+            "verification_evidence": {
+                "searches_performed": [{"query": "que\x00ry", "results": []}],
+                "verification_summary": {},
+            },
+            "is_convertible": True,
+        }
         mock_gemini_client.aio.models.generate_content.side_effect = [
             model_response('{"test": "response"}'),
-            restructure_response,
+            Mock(usage_metadata=None, parsed=verdict),
         ]
 
         result = self._run_executor(mock_gemini_client)
 
+        assert result["response"]["confidence_scores"]["overall"] == 40
+        assert "\\u0000" not in json.dumps(result["response"])
         assert "\\u0000" not in result["grounding_metadata"]
-        assert json.loads(result["grounding_metadata"])["searches_performed"] == [{"query": "query"}]
 
     def test_stage_3_executor_restructures_with_schema(self, mock_gemini_client):
         analysis_response = model_response('{"test": "response"}')
