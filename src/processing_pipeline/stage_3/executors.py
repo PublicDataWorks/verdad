@@ -56,6 +56,7 @@ from processing_pipeline.stage_3.web_tools import (
     tool_result_urls,
     web_url_read,
 )
+from processing_pipeline.supabase_utils import strip_nul
 from processing_pipeline.temporal_context import build_temporal_context
 
 
@@ -306,7 +307,7 @@ class Stage3Executor:
 
             return {
                 "response": output,
-                "grounding_metadata": json.dumps(grounding_metadata, indent=2),
+                "grounding_metadata": json.dumps(strip_nul(grounding_metadata), indent=2),
                 "thought_summaries": thought_summaries or output.get("thought_summaries"),
                 # Counters only: evaluate_prompt.py sums every value.
                 "usage": {field: count for field, count in usage.items() if isinstance(count, int)},
