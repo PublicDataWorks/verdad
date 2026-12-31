@@ -202,6 +202,9 @@ start scripts wait only for `/api/health`, which answers without the database, s
 and exited repeatedly until the retries ran out (the machine event logs that would show it had been overwritten).
 `always` restarts on every exit with no cap. The watchdog's machine check (above) is the second line of defence.
 A `fly deploy` from a toml without the `[[restart]]` section would put machines back on the default, so keep it.
+Each block must name its groups in `processes`: flyctl applies a block without it to the default group only
+(`app`, or the first `[processes]` key by name when no group is called `app`), and a deploy puts every other
+group back on the default (VER-557, pinned by `tests/test_fly_toml.py`).
 The `[[restart]]` block takes effect only on `fly deploy`, and the cron machine is normally shipped with
 `fly machine update --image`, so a machine's live policy can differ from the toml. Check it with
 `fly machine list -a <app> --json | jq '.[] | {id, restart: .config.restart}'` and set it with
@@ -303,8 +306,8 @@ station data: both recorders, `scripts/start_recording.sh` and the generic recor
 
 3. **A `recorder: generic` station needs more.** It also needs `process_group: radio_<slug>`, a `driver` block
    (unique PulseAudio `sink`/`source`, plus the play-button and video-element CSS selectors of its web player),
-   a matching `[processes]` entry and `[[vm]]`/`[scale]` sizing in `fly.generic_recording_worker.toml`, and one
-   Fly machine of its own (Chrome + PulseAudio, 2 GB each).
+   a matching `[processes]` entry, its name in the `[[restart]]` `processes` list and `[[vm]]`/`[scale]` sizing
+   in `fly.generic_recording_worker.toml`, and one Fly machine of its own (Chrome + PulseAudio, 2 GB each).
 
 4. **Deploy.** Both apps that read the file:
 
