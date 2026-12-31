@@ -31,5 +31,7 @@ primary_region = 'sea'
 # Restart on every exit, without a retry cap (VER-429). The default (on-failure, max 10 retries) used up
 # its retries while Postgres was down during Fly's host reboots on 2026-10-16 and left the machines
 # stopped for 3 hours, until restart_all.sh restarted them.
+# Name every group: flyctl applies a block without `processes` to the first group by name only (VER-557).
 [[restart]]
   policy = "always"
+  processes = ['radio_khot', 'radio_kisf', 'radio_krgt', 'radio_wkaq', 'radio_wado', 'radio_waqi']
