@@ -73,6 +73,12 @@ PYTHONPATH=.:src python src/scripts/evaluate_prompt.py \
   --candidate-version-id <uuid> --baseline-version-id <uuid> --snippet-ids <id> <id>
 ```
 
+The Stage 3 web provider applies to **both** prompts. For a provider comparison, run the same snippet file
+twice with the same model, prompts and run count. Use the default SearXNG settings first, then set
+`STAGE3_WEB_PROVIDER=rozio` and supply `ROZIO_API_KEY` for the second run. Save each run to different
+`--out` and `--json` files and compare the same prompt across runs. Start with `--concurrency 1` on a
+shared account. The cost estimate covers Gemini and excludes Rozio credits.
+
 Useful flags: `--runs K` (default 2), `--model` (default is the Stage 3 main model; both prompts
 always use the same model, with no fallback), `--threshold` (default 70) and `--flag-on
 overall|category`, `--max-snippets`, `--concurrency` (model calls in flight per snippet, default 2;
@@ -88,6 +94,11 @@ inputs the model sees are exactly what production sends, including the breaking-
 computed from the recording date and the web search tools.
 
 ## The Stage 3 bar
+
+When using Rozio, start a separate run ID. The bar checks MCP tool availability without issuing a paid
+search and keeps the existing Parallel prefetch requirement. All arms use the selected web provider.
+The bar runs all arms and repeats of a clip concurrently, even with a low `--max-in-flight`. For a
+two-slot account, start with one candidate, `--runs 1` and `--max-in-flight 2` for a smoke test.
 
 `src/scripts/stage3_bar.py` answers one question: does a Stage 3 change (a prompt set) decide like
 today's pipeline? It follows production for about 2 days. Every 15 minutes it takes the clips

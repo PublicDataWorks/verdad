@@ -30,8 +30,8 @@ DEFAULT_RULES = {
     "outage_limit": OUTAGE_LIMIT,
     "min_clips": MIN_CLIPS,
 }
-SEARCH_TOOLS = ("searxng_web_search", "jina_web_search")
-PAGE_READ_TOOL = "web_url_read"
+SEARCH_TOOLS = ("searxng_web_search", "jina_web_search", "rozio_search")
+PAGE_READ_TOOLS = ("web_url_read", "rozio_open")
 
 
 @dataclass(frozen=True)
@@ -415,10 +415,10 @@ def _arm_section(header, rows, arm):
             _tool_count(lambda call: call.get("tool") in SEARCH_TOOLS and _failed(call)),
             ".2f",
         ),
-        ("Page reads per run", _tool_count(lambda call: call.get("tool") == PAGE_READ_TOOL), ".2f"),
+        ("Page reads per run", _tool_count(lambda call: call.get("tool") in PAGE_READ_TOOLS), ".2f"),
         (
             "Failed page reads per run",
-            _tool_count(lambda call: call.get("tool") == PAGE_READ_TOOL and _failed(call)),
+            _tool_count(lambda call: call.get("tool") in PAGE_READ_TOOLS and _failed(call)),
             ".2f",
         ),
         ("Cost per run (USD)", lambda row: row.get("cost_usd"), ".3f"),
@@ -428,6 +428,15 @@ def _arm_section(header, rows, arm):
         ("Context characters", lambda row: row.get("context_chars"), ".0f"),
         ("Political score", lambda row: row.get("political_score"), "+.2f"),
     )
+    if header.get("web_provider") == "rozio":
+        per_run += (
+            ("Offload calls per run", _tool_count(lambda call: call.get("tool") == "rozio_offload"), ".2f"),
+            (
+                "Failed Offload calls per run",
+                _tool_count(lambda c: c.get("tool") == "rozio_offload" and _failed(c)),
+                ".2f",
+            ),
+        )
     for label, value, spec in per_run:
         lines.append(f"| {label} | " + " | ".join(_fmt(_run_mean(runs[name], w, value), spec) for name in runs) + " |")
 
@@ -495,6 +504,8 @@ def _arm_section(header, rows, arm):
 def render(header: dict, rows: list[dict]) -> str:
     rule = DEFAULT_RULES | header
     lines = [f"# Stage 3 bar report: {header.get('run_id', '')}", ""]
+    if header.get("web_provider") == "rozio":
+        lines += ["Web provider: Rozio. Health checks probe MCP tool availability. Costs exclude Rozio credits.", ""]
     clips = _clip_rows(rows)
     candidates = arms(rows)
     if not clips or not candidates:
